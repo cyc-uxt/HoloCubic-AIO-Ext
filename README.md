@@ -244,6 +244,7 @@ pcsim/                LVGL 8.3 + SDL2 的 PC 模拟器(不插设备调 UI)
 tools/                数据桥、内存分布报告、字体生成、调试脚本
 docs/                 截图与内存分布图
 OTA方案.md            OTA 设计、分区、踩坑与 SOP
+技术栈.md             技术栈与温度/内存监控原理
 问题原因与改版.md       调试时间线
 README_DEEPSEEK.md    DeepSeek APP 详细字段说明
 ```

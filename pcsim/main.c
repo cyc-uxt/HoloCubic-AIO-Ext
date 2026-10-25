@@ -238,6 +238,7 @@ static int capture_sysinfo(const char *out_dir)
     v.heap_used_k = 132U;
     v.heap_total_k = 320U;
     v.heap_min_k = 96U;
+    v.heap_max_alloc_k = 88U;
     v.flash_used_k = 2214U;
     v.flash_total_k = 3200U;
     v.psram_used_k = 1280U;
@@ -260,6 +261,17 @@ static int capture_sysinfo(const char *out_dir)
     {
         printf("[pcsim] sysinfo -> %s (%dx%d)\n", path, SIM_W, SIM_H);
     }
+
+    /* 第二页:内存分布图 */
+    sysinfo_gui_set_page(1);
+    lv_obj_invalidate(lv_scr_act());
+    lvgl_settle();
+    snprintf(path, sizeof(path), "%s/sysinfo_map.png", out_dir);
+    if (png_write_argb8888(path, g_fb, SIM_W, SIM_H) == 0)
+    {
+        printf("[pcsim] sysinfo_map -> %s (%dx%d)\n", path, SIM_W, SIM_H);
+    }
+
     sysinfo_gui_del();
     return rc;
 }
