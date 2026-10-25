@@ -29,3 +29,28 @@ backup/
 .vscode/ipch
 Thumbs.db
 .DS_Store
+
+# ============================================================
+# 上游 HoloCubic_AIO 源码与第三方库:本地保留,但永不入库
+# (本仓库只发布自研扩展,接入方式见 integration/README.md)
+# ============================================================
+lib/
+firmware/
+include/
+test/
+platformio.ini
+FLASH_8MB.csv
+FLASH_16MB.csv
+README_MAGPIE.md
+vscode.code-workspace
+v2.1.10.9update.txt
+.vscode/
+
+# src 下只放行自研的三个目录,其余(驱动/系统/其他 APP)全部忽略
+src/*
+!src/app/
+src/app/*
+!src/app/deepseek/
+!src/app/ota_app/
+!src/app/ota_service/
+
