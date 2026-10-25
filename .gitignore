@@ -16,6 +16,12 @@ ota/*.local.*
 # 本地反思/复盘笔记
 *.local.md
 
+# 本地文档(仅自己留存,不上传)
+OTA方案.md
+README_DEEPSEEK.md
+技术栈.md
+问题原因与改版.md
+
 # Python 缓存
 __pycache__/
 *.pyc
