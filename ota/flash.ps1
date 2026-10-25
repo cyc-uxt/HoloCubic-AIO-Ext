@@ -71,6 +71,8 @@ if ($BuildOnly) { exit 0 }
 Write-Output "[2/3] push over WiFi -> http://${Target}:$otaPort/firmware"
 $sw = [Diagnostics.Stopwatch]::StartNew()
 $curlArgs = @("-s", "-S", "--max-time", "$TimeoutSec")
+$fwSize = (Get-Item $bin).Length
+$curlArgs += @("-H", "X-Firmware-Size: $fwSize")   # 设备据此显示真实进度
 if ($token) { $curlArgs += @("-H", "X-OTA-Token: $token") }
 $curlArgs += @("-F", "firmware=@$bin", "http://${Target}:$otaPort/firmware")
 & curl.exe @curlArgs
