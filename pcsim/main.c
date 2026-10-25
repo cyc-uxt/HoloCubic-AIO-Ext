@@ -31,6 +31,7 @@
 #include "lvgl.h"
 
 #include "deepseek_gui.h"
+#include "sysinfo_gui.h"
 #include "deepseek_state.h"
 #include "ds_state_stub.h"
 #include "png_write.h"
@@ -228,6 +229,40 @@ static void lvgl_settle(void)
     lv_refr_now(g_lv_disp);
 }
 
+/* 用代表性数值渲染 sysinfo 页面(数据来自真机 API,模拟器里用典型值) */
+static int capture_sysinfo(const char *out_dir)
+{
+    SysInfoView v;
+    char path[1024];
+    memset(&v, 0, sizeof(v));
+    v.heap_used_k = 132U;
+    v.heap_total_k = 320U;
+    v.heap_min_k = 96U;
+    v.flash_used_k = 2214U;
+    v.flash_total_k = 3200U;
+    v.psram_used_k = 1280U;
+    v.psram_total_k = 8192U;
+    v.uptime_s = 12U * 3600U + 34U * 60U;
+    v.rssi = -58;
+    v.temp_c = 43;
+    v.cpu_mhz = 240U;
+    v.wifi_ok = true;
+
+    sysinfo_gui_init();
+    sysinfo_gui_load();
+    sysinfo_gui_update(&v);
+    lv_obj_invalidate(lv_scr_act());
+    lvgl_settle();
+
+    snprintf(path, sizeof(path), "%s/sysinfo.png", out_dir);
+    int rc = png_write_argb8888(path, g_fb, SIM_W, SIM_H);
+    if (rc == 0)
+    {
+        printf("[pcsim] sysinfo -> %s (%dx%d)\n", path, SIM_W, SIM_H);
+    }
+    sysinfo_gui_del();
+    return rc;
+}
 static int capture_page(uint8_t page, const char *out_dir)
 {
     char path[1024];
@@ -454,6 +489,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "[pcsim] %d of %d pages failed\n", failures, SIM_PAGES);
         return 1;
     }
+
+    if (capture_sysinfo(out_dir) != 0) { ++failures; }
 
     printf("[pcsim] done: %d PNGs written to '%s'\n", SIM_PAGES, out_dir);
     return 0;

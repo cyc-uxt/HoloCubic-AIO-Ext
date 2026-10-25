@@ -22,6 +22,12 @@
 - 第 5 / 6 页顶部标题会从蓝色 `deepseek` 切换为黑色 `opencode`
 - 截图由 `pcsim`（LVGL 8.3 + SDL2 的 PC 模拟器）直接渲染**固件真实 GUI 源码**产出，不是设计稿
 
+另外还带一个**系统信息页**（`SysInfo` APP，实时读取芯片 API）：
+
+| SysInfo |
+|---|
+| ![sysinfo](docs/pcsim/sysinfo.png) |
+
 ---
 
 ## 一、DeepSeek APP
@@ -231,6 +237,7 @@ curl.exe -H "X-OTA-Token: <token>" http://192.168.1.50:8083/ver
 src/app/deepseek/     DeepSeek APP(6 页 UI、数据解析、中文字体子集)
 src/app/ota_app/      OTA 状态面板 APP(显示地址/状态/进度)
 src/app/ota_service/  系统级 OTA 服务(开机常驻,:8083)
+src/app/sysinfo/      系统信息 APP(RAM/Flash/PSRAM 实时占用)
 integration/          接入上游的完整改动说明(必读)
 ota/                  分区表、OTA 桥固件入口、一键升级脚本
 pcsim/                LVGL 8.3 + SDL2 的 PC 模拟器(不插设备调 UI)
