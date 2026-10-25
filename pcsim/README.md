@@ -62,7 +62,7 @@ This runs headless:
 set PATH=E:\MSYS2\mingw64\bin;%PATH%
 set SDL_VIDEODRIVER=dummy
 set SDL_RENDER_DRIVER=software
-pcsim\build\pcsim.exe E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_1.0\docs\pcsim
+pcsim\build\pcsim.exe <工程根目录>\docs\pcsim
 ```
 
 `run.ps1` copies `SDL2.dll` next to `pcsim.exe`; no PATH is needed at run time
@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File pcsim\run.ps1 -Windowed
 1. `lv_init()` + `lv_disp_drv_register()` with a static 240x240 `lv_color_t`
    buffer and `full_refresh = 1`, so every refresh repaints all 240x240 pixels.
 2. `deepseek_gui_init()` / `deepseek_gui_load()` /
-   `deepseek_gui_update(&state, true, "192.168.1.4")`.
+   `deepseek_gui_update(&state, true, "192.168.1.50")`.
 3. For each page: `deepseek_gui_set_page()`, invalidate the active screen, pump
    `lv_tick_inc()` / `lv_timer_handler()`, `lv_refr_now()`.
 4. `disp_flush_cb` copies each flushed area into a canonical ARGB8888 frame

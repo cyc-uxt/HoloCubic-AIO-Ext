@@ -16,6 +16,10 @@ ota/*.local.*
 # 本地反思/复盘笔记
 *.local.md
 
+# Python 缓存
+__pycache__/
+*.pyc
+
 # 日志、备份、临时文件
 logs/
 backup/

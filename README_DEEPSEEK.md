@@ -66,19 +66,19 @@ python tools/flash_chunks.py
 ## 3. 使用
 
 1. 在 HoloCubic 主菜单找到 **DeepSeek** APP，进入。
-2. 屏幕底部显示 IP，例如 `192.168.1.4:8082`。
+2. 屏幕底部显示 IP，例如 `192.168.1.50:8082`。
    - 没有 WiFi 时自动开热点 `HoloCubic_AIO`，地址 `192.168.4.2:8082`。
 3. 电脑上运行：
 
 ```bash
-python tools/deepseek_bridge.py --device http://192.168.1.4:8082 --interval 10
+python tools/deepseek_bridge.py --device http://192.168.1.50:8082 --interval 10
 ```
 
 先测一次：
 
 ```bash
 python tools/deepseek_bridge.py --once
-python tools/deepseek_bridge.py --device http://192.168.1.4:8082 --once
+python tools/deepseek_bridge.py --device http://192.168.1.50:8082 --once
 ```
 
 4. 如果想开机直接进 DeepSeek：在 HoloCubic 的 WebServer 配置页把

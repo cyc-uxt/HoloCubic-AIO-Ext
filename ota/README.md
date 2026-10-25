@@ -24,7 +24,7 @@ ota/
 ```powershell
 # 在工程根目录(与 src/ 同级)执行,确保 platformio.ini 存在
 ota\flash.ps1 -Port COM3 -First     # 首次:USB 刷双槽分区 + 桥固件
-ota\flash.ps1 -Target 192.168.1.4   # 之后:WiFi 推送
+ota\flash.ps1 -Target 192.168.1.50   # 之后:WiFi 推送
 ```
 
 桥固件**不初始化屏幕**(黑屏属正常),只提供:

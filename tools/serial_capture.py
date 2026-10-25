@@ -1,10 +1,11 @@
 import os
 import time
+from pathlib import Path
 
 import serial
 
 PORT = "COM3"
-OUT = r"E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_1.0\logs\serial_deepseek.log"
+OUT = str(Path(__file__).resolve().parents[1] / "logs" / "serial_deepseek.log")
 DURATION = 180
 
 os.makedirs(os.path.dirname(OUT), exist_ok=True)

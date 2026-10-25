@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate a cute chubby fish icon for the DeepSeek APP (128x128 RGB565)."""
+from pathlib import Path
 from PIL import Image, ImageDraw
 
 S = 4
@@ -57,7 +58,8 @@ for (cx, cy, r) in ((110, 36, 5), (116, 24, 3), (104, 20, 3)):
 d.arc(sc(34, 46, 72, 84), start=190, end=250, fill=(220, 250, 255), width=3 * S)
 
 img = img.resize((128, 128), Image.LANCZOS)
-img.save(r"E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_1.0\docs\deepseek_icon_preview.png")
+ROOT = Path(__file__).resolve().parents[1]
+img.save(ROOT / "docs" / "deepseek_icon_preview.png")
 
 pixels = img.load()
 lines = []
@@ -87,6 +89,6 @@ lines.append('  .data_size = sizeof(deepseek_map),')
 lines.append('  .data = deepseek_map,')
 lines.append('};')
 
-with open(r"E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_1.0\src\app\deepseek\deepseek_ico.c", "w", encoding="utf-8", newline="\n") as f:
+with open(ROOT / "src" / "app" / "deepseek" / "deepseek_ico.c", "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(lines) + "\n")
 print("ok")

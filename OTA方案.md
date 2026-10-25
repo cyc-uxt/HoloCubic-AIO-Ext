@@ -80,7 +80,7 @@ ota\flash.ps1 -Port COM3 -First
 
 # 之后每次升级(WiFi):
 #   1) 修改 src 正常开发           (固件真正合流后进入主 env 构建)
-#   2) ota\flash.ps1 -Host 192.168.1.4
+#   2) ota\flash.ps1 -Host 192.168.1.50
 #      脚本自动编译 → POST 到 :8083/firmware → 设备自动重启跑新固件
 ```
 
@@ -159,12 +159,12 @@ ESP32 语境里 "app" 有两个含义,混用就会得出错误结论:
 日常升级固件(免插线):
 
 ```powershell
-cd E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_2.0
+cd <工程根目录>
 # 改完代码后:
-ota\flash.ps1 -Target 192.168.1.4
+ota\flash.ps1 -Target 192.168.1.50
 # 等价手动方式(合体固件,端口 8082):
 #   python -m platformio run
-#   Invoke-WebRequest "http://192.168.1.4:8082/firmware" -Method POST `
+#   Invoke-WebRequest "http://192.168.1.50:8082/firmware" -Method POST `
 #       -InFile .pio\build\esp32-s3-devkitc-1\firmware.bin `
 #       -ContentType application/octet-stream
 # 阶段一桥固件另可用浏览器打开 http://<ip>:8083/update 拖 bin
@@ -236,7 +236,7 @@ ota\flash.ps1 -Port COM3 -First    # USB 刷一次(分区表 + 合体固件)
 
 ```powershell
 # 日常:编译 → 推送 → 自动核对 tag
-ota\flash.ps1 -Target 192.168.1.4
+ota\flash.ps1 -Target 192.168.1.50
 
 # 只编译
 ota\flash.ps1 -BuildOnly

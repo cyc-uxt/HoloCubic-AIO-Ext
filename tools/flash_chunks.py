@@ -3,8 +3,10 @@ import subprocess
 import sys
 import time
 
-PROJECT = r'E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_1.0'
-ESPTOOL = r'E:\VS_embedded\VS_ESP32\.pio_core\packages\tool-esptoolpy\esptool.py'
+from pathlib import Path
+
+PROJECT = str(Path(__file__).resolve().parents[1])
+ESPTOOL = '-m esptool'
 PORT = os.environ.get('FLASH_PORT', 'COM3')
 BAUD = os.environ.get('FLASH_BAUD', '460800')
 BASE = 0x10000

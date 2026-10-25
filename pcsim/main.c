@@ -427,7 +427,7 @@ int main(int argc, char **argv)
 
     deepseek_gui_init();
     deepseek_gui_load();
-    deepseek_gui_update(&state, true, "192.168.1.4");
+    deepseek_gui_update(&state, true, "192.168.1.50");
     lvgl_settle();
 
     if (g_interactive)

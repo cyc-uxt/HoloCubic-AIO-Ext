@@ -1,12 +1,12 @@
 # HoloCubic OTA 一键升级(本地工具,不入仓库)
 #   首次装 OTA(需 USB,写双槽分区):  ota\flash.ps1 -First -Port COM3
-#   日常 WiFi 升级:                    ota\flash.ps1 -Target 192.168.1.4
+#   日常 WiFi 升级:                    ota\flash.ps1 -Target 192.168.1.50
 #   只编译不推送:                      ota\flash.ps1 -BuildOnly
 #
 # 流程:编译 → curl multipart 推送到 :8083/firmware(带 X-OTA-Token)→ 轮询 /ver 核对 tag
 param(
     [string]$Port = "",
-    [string]$Target = "192.168.1.4",
+    [string]$Target = "",
     [switch]$First,
     [switch]$BuildOnly,
     [switch]$Bridge,

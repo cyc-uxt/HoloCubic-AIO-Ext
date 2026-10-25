@@ -35,20 +35,45 @@
 | 5 OpenCode Go | 5h 滚动窗口用量（大字 + 进度条，绿/黄/红三档）、重置倒计时、**近 3 次平均输出速度**、周用量、月用量 |
 | 6 Go 模型用量 | 套餐支持模型按**真实用量降序** Top 5 |
 
-### 数据来源（设备端零密钥）
+### 数据来源：DSH 的 `dsh-cost-meter` 插件
+
+屏幕上的数字**不是**设备去查 DeepSeek 接口得来的，而是来自电脑上
+**DSH（DeepSeek Harness）** 的费用统计插件 `dsh-cost-meter`。
+
+这个插件做的事：
+
+- 拦截/记录每一次模型调用（provider、model、输入/输出/缓存 tokens、费用）
+- 汇总成按天、按模型、按会话的账本，落盘到
+  `~/.dsh/storages/cost-meter/ledger.json`
+- 维护余额快照（`balanceRef`）、峰谷时段配置（`peakWindows` / `peakHolidays`）
+- 可选开启 **OpenCode Go 订阅额度**：自动从 DSH 凭据库读取 `opencode-go` 的 Key，
+  调官方 `https://opencode.ai/zen/go/v1/usage`，拿到 5h / 周 / 月的用量百分比与重置时间
+
+我们用到的账本字段：
+
+| 字段 | 用途 |
+|---|---|
+| `days[].byProviderModel` | 按天×按模型的 tokens/费用（第 6 页模型排行） |
+| `balanceRef` | 余额、赠送、充值（第 1 页） |
+| `config.peakWindows` / `peakHolidays` | 峰谷时段与节假日（第 4 页） |
+| `config.goQuota` | Go 额度开关与显示设置（第 5 页） |
+
+数据链路：
 
 ```
-~/.dsh/storages/cost-meter/ledger.json      DSH cost-meter 账本(只有数字)
-        │ ①
+~/.dsh/storages/cost-meter/ledger.json      dsh-cost-meter 维护的账本(只有数字)
+        │ ① 本地文件,无密钥
 tools/deepseek_bridge.py                    电脑端:解析账本 + 算近3次输出速度
-        │ ②  直连官方额度接口
+        │ ② 仅在开启 Go 额度时,直连官方
 https://opencode.ai/zen/go/v1/usage         5h/weekly/monthly 百分比 + 重置时间
-        │ ③  局域网 HTTP,每 10 秒一次
+        │ ③ 局域网 HTTP,每 10 秒一次
 HoloCubic :8082/api/deepseek                设备只收数字,没有任何 Key
 ```
 
 - 设备端**没有** API Key / 登录态；即使设备被拿走也拿不到凭据
-- OpenCode Go 的 Key 只在电脑端由桥从 DSH 凭据库读取，不入仓库、不上设备
+- OpenCode Go 的 Key 由插件/桥在电脑端读取，不入仓库、不上设备
+- 想显示 Go 额度：DSH 里进入「设置 → 费用 → 额度 → OpenCode Go」启用即可
+- 不想用 Go 额度：关掉该开关，桥会跳过这一步，其它 4 页照常工作
 - 「平均传输速度」= 最近 3 次模型调用的输出速度均值
   （输出 tokens ÷ 相邻调用完成间隔，间隔 >180s 的样本剔除）
 
@@ -132,11 +157,47 @@ loop():   app_controller->main_process() → ota_service_loop()
 - ArduinoOTA 使用同一 token 作为密码
 - token 与 WiFi 密码只存在于本地 `ota/platformio_ota.ini`（已 gitignore），仓库只放 `.example`
 
+### 首次使用：填你自己的 WiFi / token（仓库里没有任何人的凭据）
+
+本仓库**不含**任何 WiFi 名称、密码、token 或固定 IP，全部需要你自己填：
+
+**① WiFi（二选一）**
+
+- **设备配网（推荐）**：设备首次无 WiFi 时会开热点 `HoloCubic_AIO`，
+  手机/电脑连上后打开 `http://192.168.4.2` 填 SSID/密码，或在上游的
+  「设置 → WiFi」里配置；
+- **编译期兜底**（仅调试）：把 `ota/platformio_ota.ini.example` 复制成
+  `ota/platformio_ota.ini`，填自己的 SSID/密码到
+  `OTA_PROVISION_SSID` / `OTA_PROVISION_PASS`。
+
+**② OTA token（自己生成一个）**
+
+```powershell
+# 生成一个随机 token(任选其一)
+python -c "import secrets;print(secrets.token_hex(8))"
+```
+
+把它填到本地 `ota/platformio_ota.ini` 的 `-DOTA_TOKEN="..."`，
+然后重新编译烧录（token 是编译进固件的）。
+
+**③ 设备 IP**
+
+不写死在代码里，升级时用参数指定：
+
+```powershell
+ota\flash.ps1 -Target 192.168.1.50   # 换成你设备实际 IP
+```
+
+设备 IP 会显示在 DeepSeek APP 底部（如 `192.168.1.50:8082`）。
+
+> ⚠️ `ota/platformio_ota.ini` 含明文 WiFi 密码与 token，**不要提交**。
+> 它已在 `.gitignore` 中；仓库里只有 `platformio_ota.ini.example` 模板。
+
 ### 一键升级
 
 ```powershell
 # 编译 → 推送 → 自动核对 tag(约 25 秒)
-ota\flash.ps1 -Target 192.168.1.4
+ota\flash.ps1 -Target 192.168.1.50
 
 # 首次安装(USB,写双槽分区表)
 ota\flash.ps1 -First -Port COM3
@@ -147,8 +208,8 @@ ota\flash.ps1 -First -Port COM3
 ```powershell
 python -m platformio run --project-conf ota/platformio_ota.ini -e esp32-s3-devkitc-1-app-ota
 curl.exe -F "firmware=@.pio/build/esp32-s3-devkitc-1-app-ota/firmware.bin" `
-         -H "X-OTA-Token: <token>" http://192.168.1.4:8083/firmware
-curl.exe -H "X-OTA-Token: <token>" http://192.168.1.4:8083/ver
+         -H "X-OTA-Token: <token>" http://192.168.1.50:8083/firmware
+curl.exe -H "X-OTA-Token: <token>" http://192.168.1.50:8083/ver
 ```
 
 ### 网络范围
