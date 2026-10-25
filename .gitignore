@@ -13,6 +13,10 @@ tools/lvfont/node_modules/
 ota/platformio_ota.ini
 ota/*.local.*
 
+# 第三方参考图/废弃的鲸鱼素材(不入库)
+docs/ref/
+docs/ota_whale*
+
 # 本地反思/复盘笔记
 *.local.md
 

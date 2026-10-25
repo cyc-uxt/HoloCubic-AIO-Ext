@@ -18,6 +18,9 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <WiFi.h>
+#include <Preferences.h>
+#include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 #include <string.h>
 
 #define OTA_SVC_PORT 8083
@@ -42,6 +45,13 @@ static volatile uint32_t svc_written = 0;
 static volatile uint32_t svc_total = 0;
 static bool svc_ui_visible = false;
 static volatile bool svc_force_opened = false;
+static volatile uint32_t svc_last_data_ms = 0;   /* 最近一次收到数据的时刻 */
+static char svc_sha_expect[65] = {0};             /* PC 声明的 SHA256 */
+static bool svc_sha_active = false;
+static mbedtls_sha256_context svc_sha;
+static bool svc_rb_pending = false;               /* 回滚:当前固件待验证 */
+static char svc_rb_old[20] = {0};                 /* 回滚目标(旧槽 label) */
+static uint32_t svc_rb_deadline = 0;
 static volatile bool svc_force_pending = false;
 static TaskHandle_t svc_task_handle = NULL;
 
@@ -55,6 +65,81 @@ static const char OTA_PAGE_TAIL[] =
     "<input type=file name=firmware required><p>"
     "<button>Upload &amp; Reboot</button></form>";
 
+/* ---------------- 回滚保护 ----------------
+ * 升级成功后在新固件里写一个"NVS 待验证"标记:
+ *   · 60 秒内连上 WiFi → 认为新固件正常,清标记
+ *   · 超时仍连不上        → 把 boot 分区切回旧槽并重启(自动回滚)
+ * 这样"能启动但连不上网"的坏固件不会把设备困死。
+ */
+static void rb_load(void)
+{
+    Preferences p;
+    if (!p.begin("ota", true))
+    {
+        return;
+    }
+    svc_rb_pending = p.getBool("pend", false);
+    String lbl = p.getString("old", "");
+    strncpy(svc_rb_old, lbl.c_str(), sizeof(svc_rb_old) - 1);
+    p.end();
+    if (svc_rb_pending)
+    {
+        svc_rb_deadline = millis() + 60000UL;
+        log_i("OTA: rollback guard armed (old=%s)", svc_rb_old);
+    }
+}
+
+static void rb_save(const char *old_label)
+{
+    Preferences p;
+    if (!p.begin("ota", false))
+    {
+        return;
+    }
+    p.putBool("pend", true);
+    p.putString("old", old_label);
+    p.end();
+    strncpy(svc_rb_old, old_label, sizeof(svc_rb_old) - 1);
+    svc_rb_pending = true;
+    log_i("OTA: rollback guard saved (old=%s)", old_label);
+}
+
+static void rb_clear(void)
+{
+    Preferences p;
+    if (!p.begin("ota", false))
+    {
+        return;
+    }
+    p.remove("pend");
+    p.remove("old");
+    p.end();
+    svc_rb_pending = false;
+    log_i("OTA: rollback guard cleared (firmware verified)");
+}
+
+static bool rb_rollback(void)
+{
+    const esp_partition_t *old = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, svc_rb_old);
+    if (old == NULL)
+    {
+        log_i("OTA: rollback target '%s' not found", svc_rb_old);
+        rb_clear();
+        return false;
+    }
+    log_i("OTA: ROLLBACK -> %s", svc_rb_old);
+    esp_err_t err = esp_ota_set_boot_partition(old);
+    rb_clear();
+    if (err != ESP_OK)
+    {
+        log_i("OTA: rollback failed (%d)", (int)err);
+        return false;
+    }
+    delay(120);
+    ESP.restart();
+    return true;
+}
 /* 鉴权:编译期 token(本地 ini 定义)。为空则不校验(仅开发用) */
 static bool svc_auth(void)
 {
@@ -185,6 +270,22 @@ static void svc_upload(void)
             }
         }
         svc_request_ui();
+        svc_last_data_ms = millis();
+        svc_sha_active = false;
+        svc_sha_expect[0] = '\0';
+        {
+            String sh = svc_server.header("X-Firmware-SHA256");
+            sh.trim();
+            if (sh.length() == 64)
+            {
+                sh.toLowerCase();
+                strncpy(svc_sha_expect, sh.c_str(), sizeof(svc_sha_expect) - 1);
+                mbedtls_sha256_init(&svc_sha);
+                mbedtls_sha256_starts_ret(&svc_sha, 0);
+                svc_sha_active = true;
+                log_i("OTA: sha256 expected");
+            }
+        }
         log_i("OTA: start %s (%u bytes)", up.filename.c_str(),
               (unsigned)svc_total);
         if (!Update.begin(svc_total ? svc_total : UPDATE_SIZE_UNKNOWN))
@@ -201,6 +302,11 @@ static void svc_upload(void)
         }
         if (!svc_failed)
         {
+            svc_last_data_ms = millis();
+            if (svc_sha_active)
+            {
+                mbedtls_sha256_update_ret(&svc_sha, up.buf, up.currentSize);
+            }
             svc_written += up.currentSize;
             if (svc_total > 0)
             {
@@ -210,6 +316,43 @@ static void svc_upload(void)
         }
         break;
     case UPLOAD_FILE_END:
+        /* 先校验 SHA256:不一致就放弃,绝不切换启动分区 */
+        if (!svc_failed && svc_sha_active)
+        {
+            unsigned char digest[32];
+            char hex[65];
+            mbedtls_sha256_finish_ret(&svc_sha, digest);
+            for (int i = 0; i < 32; ++i)
+            {
+                snprintf(hex + i * 2, 3, "%02x", digest[i]);
+            }
+            hex[64] = '\0';
+            svc_sha_active = false;
+            if (strcasecmp(hex, svc_sha_expect) != 0)
+            {
+                log_i("OTA: sha256 MISMATCH -> abort");
+                svc_uploading = false;
+                svc_failed = true;
+                svc_sha_expect[0] = '\0';
+                Update.abort();
+                break;
+            }
+            log_i("OTA: sha256 OK");
+        }
+        /* 记录"当前正在跑的分区"作为回滚目标(必须在 Update.end 之前) */
+        {
+            char old_label[20] = {0};
+            const esp_partition_t *running = esp_ota_get_running_partition();
+            if (running != NULL)
+            {
+                strncpy(old_label, running->label, sizeof(old_label) - 1);
+            }
+            /* 有 WiFi 配置才启用回滚守护:新固件 60s 内连不上就退回旧槽 */
+            if (old_label[0] != '\0' && svc_ssid[0] != '\0')
+            {
+                rb_save(old_label);
+            }
+        }
         if (!svc_failed && Update.end(true))
         {
             svc_uploading = false;
@@ -343,8 +486,9 @@ static void svc_start(void)
     svc_register();
 #ifdef OTA_TOKEN
     /* WebServer 只有 collect 过的头才可通过 header() 读取 */
-    static const char *kAuthHeaders[] = {"X-OTA-Token", "X-Firmware-Size"};
-    svc_server.collectHeaders(kAuthHeaders, 2);
+    static const char *kAuthHeaders[] = {"X-OTA-Token", "X-Firmware-Size",
+                                         "X-Firmware-SHA256"};
+    svc_server.collectHeaders(kAuthHeaders, 3);
 #endif
     svc_server.begin();
     ArduinoOTA.setHostname("holocubic");
@@ -373,6 +517,9 @@ void ota_service_init(AppController *ctrl)
     }
     svc_ctrl = ctrl;
     SysUtilConfig *cfg = &ctrl->sys_cfg;
+
+    /* 上一次升级留下"待验证"标记? 需要判断新固件是否健康 */
+    rb_load();
 
 #ifdef OTA_PROVISION_SSID
     if (cfg->ssid_0.length() == 0)
@@ -412,6 +559,32 @@ void ota_service_init(AppController *ctrl)
 void ota_service_loop(void)
 {
     uint32_t now = millis();
+
+    /* ---- 回滚守护:新固件 60s 内连上 WiFi 才算健康 ---- */
+    if (svc_rb_pending)
+    {
+        if (WiFi.status() == WL_CONNECTED)
+        {
+            rb_clear();
+        }
+        else if ((int32_t)(now - svc_rb_deadline) >= 0)
+        {
+            log_i("OTA: new firmware unhealthy (no WiFi in 60s)");
+            rb_rollback();
+        }
+    }
+
+    /* ---- 上传停滞看门狗:15s 没有新数据就断开,避免会话卡死 ---- */
+    if (svc_uploading && svc_total > 0 &&
+        (now - svc_last_data_ms) > 15000UL)
+    {
+        log_i("OTA: upload stalled -> abort");
+        svc_failed = true;
+        svc_uploading = false;
+        svc_sha_active = false;
+        Update.abort();
+        svc_server.client().stop();   /* 让任务里的 read 返回 */
+    }
 
     if (svc_ssid[0] == '\0')
     {
