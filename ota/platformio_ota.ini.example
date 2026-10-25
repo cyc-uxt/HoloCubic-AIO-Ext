@@ -1,0 +1,71 @@
+# OTA 专用构建环境(与主工程同一源码树)
+#
+# 两个 env:
+#   esp32-s3-devkitc-1-ota      阶段一:OTA 桥固件(不点屏,只验证链路)
+#   esp32-s3-devkitc-1-app-ota  阶段二:完整 HoloCubic 固件(6 页 DeepSeek UI)+ 双槽分区表
+#
+# 用法:
+#   python -m platformio run --project-conf ota/platformio_ota.ini -e esp32-s3-devkitc-1-app-ota
+#   python -m platformio run --project-conf ota/platformio_ota.ini -e esp32-s3-devkitc-1-app-ota -t upload
+# 复制为 platformio_ota.ini 后填入自己的 token/WiFi；真实文件不入仓库
+[platformio]
+default_envs = esp32-s3-devkitc-1-app-ota
+
+[common_ota]
+platform = espressif32@~6.4.0
+board = esp32-s3-devkitc-1
+framework = arduino
+build_flags =
+	-DBOARD_HAS_PSRAM
+	-mfix-esp32-psram-cache-issue
+	-mfix-esp32-psram-cache-strategy=memw
+	'-D USE_DMA=0'
+	'-D MY_DEBUG=0'
+	'-D CONFIG_DISABLE_HAL_LOCKS=1'
+	-D CONFIG_ARDUHAL_LOG_COLORS=1
+	-D CORE_DEBUG_LEVEL=4
+	-D ARDUINO_USB_MODE=1
+	-D ARDUINO_USB_CDC_ON_BOOT=1
+	-D UART_LOG_PRINT_EN=0
+	-D USE_SD_MMC=1
+	-D ARDUINOJSON_USE_LONG_LONG=1
+; 本地调试配网兜底(仅本文件,不入仓库):nvs 里 WiFi 为空时自动写入
+	'-DOTA_PROVISION_SSID=""'
+	'-DOTA_PROVISION_PASS=""'
+; 每次发布改这个 tag,便于 /ver 核对升级是否生效
+	'-DOTA_BUILD_TAG="slim-068"'
+; OTA 访问 token(本地密钥,不入仓库);留空则不校验
+	'-DOTA_TOKEN=""'
+monitor_filters = esp32_exception_decoder
+monitor_speed = 115200
+upload_speed = 921600
+board_build.flash_mode = qio
+board_build.f_flash = 80000000L
+board_build.psram_type = opi
+board_build.boot = qio
+board_build.arduino.memory_type = qio_opi
+board_build.partitions = ota/FLASH_OTA_8MB.csv
+board_upload.flash_size = 8MB
+
+; ---------- 阶段二:完整固件(6 页 UI + 后台 OTA) ----------
+[env:esp32-s3-devkitc-1-app-ota]
+extends = common_ota
+build_src_filter =
+	+<*>
+	-<.git/>
+	-<.svn/>
+
+; ---------- 阶段一:OTA 桥固件(不点屏) ----------
+[env:esp32-s3-devkitc-1-ota]
+extends = common_ota
+; 主工程 src 全量 + ota/src 的 OTA 入口(去掉 main.cpp/HoloCubic_AIO.cpp 避免 setup/loop 重复)
+build_src_filter =
+	+<*>
+	-<main.cpp>
+	-<HoloCubic_AIO.cpp>
+	+<../ota/src/*>
+	-<.git/>
+	-<.svn/>
+
+
+

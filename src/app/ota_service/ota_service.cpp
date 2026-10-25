@@ -1,0 +1,370 @@
+/* 系统级 OTA 服务(开机常驻)
+ *
+ *   setup() 里 ota_service_init()  → 连 WiFi,起 :8083 WebServer + ArduinoOTA
+ *   loop()  里 ota_service_loop()  → 处理请求 / 上传 / 重连
+ *
+ * 端点:
+ *   GET  /            说明
+ *   GET  /ver         编译时间戳 + 运行时长(验证升级是否换槽生效)
+ *   GET  /update      浏览器上传页(表单 POST 到 /firmware)
+ *   POST /firmware    固件上传(multipart 或 raw)
+ *   ArduinoOTA        pio upload --upload-port <IP>
+ */
+#include "ota_service.h"
+
+#include <ArduinoOTA.h>
+#include <Update.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include <string.h>
+
+#define OTA_SVC_PORT 8083
+#define OTA_SVC_WIFI_RETRY_MS 12000UL
+
+static WebServer svc_server(OTA_SVC_PORT);
+static bool svc_routes = false;
+static bool svc_progress = false;
+static bool svc_started = false;
+static bool svc_uploading = false;
+static bool svc_failed = false;
+static bool svc_done = false;
+static bool svc_reboot = false;
+static int svc_percent = 0;
+static uint32_t svc_reboot_at = 0;
+static uint32_t svc_last_retry = 0;
+static char svc_ssid[40] = {0};
+static char svc_pass[64] = {0};
+static char svc_ip[20] = {0};
+
+static const char OTA_PAGE_HEAD[] =
+    "<!doctype html><meta name=viewport content='width=device-width'>"
+    "<h3>HoloCubic OTA</h3>"
+    "<form method=post action=/firmware";
+
+static const char OTA_PAGE_TAIL[] =
+    " enctype=multipart/form-data>"
+    "<input type=file name=firmware required><p>"
+    "<button>Upload &amp; Reboot</button></form>";
+
+/* 鉴权:编译期 token(本地 ini 定义)。为空则不校验(仅开发用) */
+static bool svc_auth(void)
+{
+#ifdef OTA_TOKEN
+    if (strlen(OTA_TOKEN) == 0)
+    {
+        return true;
+    }
+    String hdr = svc_server.header("X-OTA-Token");
+    if (hdr.length() > 0 && hdr == OTA_TOKEN)
+    {
+        return true;
+    }
+    String q = svc_server.arg("t");
+    if (q.length() > 0 && q == OTA_TOKEN)
+    {
+        return true;
+    }
+    return false;
+#else
+    return true;
+#endif
+}
+
+static bool svc_deny(void)
+{
+    if (svc_auth())
+    {
+        return false;
+    }
+    svc_server.send(401, "text/plain", "unauthorized: add X-OTA-Token header\n");
+    return true;
+}
+
+
+bool ota_service_wifi_ok(void)
+{
+    return WiFi.status() == WL_CONNECTED;
+}
+
+const char *ota_service_ip(void)
+{
+    static String ip;
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        ip = WiFi.localIP().toString();
+    }
+    else if ((WiFi.getMode() & WIFI_MODE_AP) != 0)
+    {
+        ip = WiFi.softAPIP().toString();
+    }
+    else
+    {
+        ip = "";
+    }
+    strncpy(svc_ip, ip.c_str(), sizeof(svc_ip) - 1);
+    svc_ip[sizeof(svc_ip) - 1] = '\0';
+    return svc_ip;
+}
+
+int ota_service_percent(void) { return svc_percent; }
+bool ota_service_uploading(void) { return svc_uploading; }
+bool ota_service_failed(void) { return svc_failed; }
+bool ota_service_done(void) { return svc_done; }
+
+static void svc_progress_cb(size_t current, size_t total)
+{
+    if (total != 0)
+    {
+        svc_percent = (int)(current * 100ULL / total);
+    }
+}
+
+static void svc_upload(void)
+{
+    HTTPUpload &up = svc_server.upload();
+    switch (up.status)
+    {
+    case UPLOAD_FILE_START:
+        svc_uploading = true;
+        svc_failed = false;
+        svc_done = false;
+        svc_percent = 0;
+        /* 未通过 token 校验的上传一律丢弃 */
+        if (!svc_auth())
+        {
+            svc_failed = true;
+            log_i("OTA: rejected unauthorized upload");
+            break;
+        }
+        log_i("OTA: start %s", up.filename.c_str());
+        if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+        {
+            Update.printError(Serial);
+            svc_failed = true;
+        }
+        break;
+    case UPLOAD_FILE_WRITE:
+        if (!svc_failed && Update.write(up.buf, up.currentSize) != up.currentSize)
+        {
+            Update.printError(Serial);
+            svc_failed = true;
+        }
+        break;
+    case UPLOAD_FILE_END:
+        if (!svc_failed && Update.end(true))
+        {
+            svc_uploading = false;
+            svc_percent = 100;
+            svc_done = true;
+            svc_reboot = true;
+            svc_reboot_at = millis() + 900UL;
+            log_i("OTA: written %u bytes, rebooting", (unsigned)up.totalSize);
+        }
+        else
+        {
+            svc_uploading = false;
+            svc_failed = true;
+            Update.printError(Serial);
+            log_i("OTA: write failed");
+        }
+        break;
+    case UPLOAD_FILE_ABORTED:
+        svc_uploading = false;
+        svc_failed = true;
+        Update.end();
+        break;
+    default:
+        break;
+    }
+}
+
+static void svc_root(void)
+{
+    if (svc_deny())
+    {
+        return;
+    }
+    String body = "HoloCubic OTA service\n";
+    body += "GET  /ver      build stamp + uptime\n";
+    body += "GET  /update   browser upload form (needs ?t=token)\n";
+    body += "POST /firmware multipart firmware upload (needs X-OTA-Token)\n";
+    body += "IP: ";
+    body += ota_service_ip();
+    body += ":8083\n";
+    svc_server.send(200, "text/plain", body);
+}
+
+static void svc_ver(void)
+{
+    if (svc_deny())
+    {
+        return;
+    }
+    char buf[160];
+#ifndef OTA_BUILD_TAG
+#define OTA_BUILD_TAG "dev"
+#endif
+    snprintf(buf, sizeof(buf),
+             "build=%s %s\ntag=%s\nuptime_s=%lu\nslot=ota\n",
+             __DATE__, __TIME__, OTA_BUILD_TAG,
+             (unsigned long)(millis() / 1000UL));
+    svc_server.send(200, "text/plain", buf);
+}
+
+static void svc_update_page(void)
+{
+    if (svc_deny())
+    {
+        return;
+    }
+    String page = OTA_PAGE_HEAD;
+#ifdef OTA_TOKEN
+    if (strlen(OTA_TOKEN) > 0)
+    {
+        page += "?t=";
+        page += OTA_TOKEN;
+    }
+#endif
+    page += OTA_PAGE_TAIL;
+    svc_server.send(200, "text/html", page);
+}
+
+static void svc_register(void)
+{
+    if (svc_routes)
+    {
+        return;
+    }
+    svc_server.on("/", HTTP_GET, svc_root);
+    svc_server.on("/ver", HTTP_GET, svc_ver);
+    svc_server.on("/update", HTTP_GET, svc_update_page);
+    svc_server.on("/firmware", HTTP_POST,
+                  []() {
+                      if (!svc_auth())
+                      {
+                          svc_server.send(401, "text/plain",
+                                          "unauthorized: add X-OTA-Token header\n");
+                          return;
+                      }
+                      /* 只有真正收到过上传流才算成功,避免空 POST 假成功 */
+                      bool ok = svc_done && !Update.hasError() && !svc_failed;
+                      svc_server.send(ok ? 200 : 500, "text/plain",
+                                      ok ? "OK" : "FAIL");
+                  },
+                  svc_upload);
+    svc_routes = true;
+}
+
+static void svc_start(void)
+{
+    if (svc_started)
+    {
+        return;
+    }
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        WiFi.setSleep(false);
+    }
+    svc_register();
+#ifdef OTA_TOKEN
+    /* WebServer 只有 collect 过的头才可通过 header() 读取 */
+    static const char *kAuthHeaders[] = {"X-OTA-Token"};
+    svc_server.collectHeaders(kAuthHeaders, 1);
+#endif
+    svc_server.begin();
+    if (!svc_progress)
+    {
+        Update.onProgress(svc_progress_cb);
+        svc_progress = true;
+    }
+    ArduinoOTA.setHostname("holocubic");
+#ifdef OTA_TOKEN
+    if (strlen(OTA_TOKEN) > 0)
+    {
+        ArduinoOTA.setPassword(OTA_TOKEN);
+    }
+#endif
+    ArduinoOTA.begin();
+    svc_started = true;
+    log_i("OTA service up: http://%s:%d", ota_service_ip(), OTA_SVC_PORT);
+}
+
+void ota_service_init(SysUtilConfig *cfg)
+{
+    svc_last_retry = millis();
+    if (cfg == NULL)
+    {
+        return;
+    }
+
+#ifdef OTA_PROVISION_SSID
+    if (cfg->ssid_0.length() == 0)
+    {
+        cfg->ssid_0 = OTA_PROVISION_SSID;
+        cfg->password_0 = OTA_PROVISION_PASS;
+        log_i("OTA: provisioned WiFi '%s'", OTA_PROVISION_SSID);
+    }
+#endif
+
+    if (cfg->ssid_0.length() == 0)
+    {
+        log_i("OTA service: no WiFi configured, waiting for AP provisioning");
+        return;
+    }
+    strncpy(svc_ssid, cfg->ssid_0.c_str(), sizeof(svc_ssid) - 1);
+    strncpy(svc_pass, cfg->password_0.c_str(), sizeof(svc_pass) - 1);
+
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(svc_ssid, svc_pass);
+    log_i("OTA service: connecting '%s'", svc_ssid);
+    /* 给 WiFi 3 秒起步,失败也不阻塞开机 */
+    for (int i = 0; i < 30 && WiFi.status() != WL_CONNECTED; ++i)
+    {
+        delay(100);
+    }
+    if (WiFi.status() == WL_CONNECTED)
+    {
+        svc_start();
+    }
+    else
+    {
+        log_i("OTA service: WiFi pending, will retry in loop");
+    }
+}
+
+void ota_service_loop(void)
+{
+    uint32_t now = millis();
+
+    if (svc_ssid[0] == '\0')
+    {
+        return;
+    }
+
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        if (now - svc_last_retry > OTA_SVC_WIFI_RETRY_MS)
+        {
+            svc_last_retry = now;
+            log_i("OTA service: retry WiFi");
+            WiFi.begin(svc_ssid, svc_pass);
+        }
+    }
+    else if (!svc_started)
+    {
+        svc_start();
+    }
+
+    if (svc_started)
+    {
+        svc_server.handleClient();
+        ArduinoOTA.handle();
+    }
+
+    if (svc_reboot && (int32_t)(now - svc_reboot_at) >= 0)
+    {
+        log_i("OTA service: restarting");
+        delay(120);
+        ESP.restart();
+    }
+}
