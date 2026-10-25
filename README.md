@@ -22,11 +22,18 @@
 - 第 5 / 6 页顶部标题会从蓝色 `deepseek` 切换为黑色 `opencode`
 - 截图由 `pcsim`（LVGL 8.3 + SDL2 的 PC 模拟器）直接渲染**固件真实 GUI 源码**产出，不是设计稿
 
-另外还带一个**系统信息页**（`SysInfo` APP，实时读取芯片 API）：
+另外还带一个**系统信息 / 内存分布**应用（`SysInfo` APP，实时读取芯片 API）：
 
-| SysInfo |
-|---|
-| ![sysinfo](docs/pcsim/sysinfo.png) |
+| SysInfo ① 实时状态 | SysInfo ② 内存分布图 |
+|---|---|
+| ![sysinfo](docs/pcsim/sysinfo.png) | ![sysinfo_map](docs/pcsim/sysinfo_map.png) |
+
+- ① 内存/闪存占用条、运行时长、WiFi 信号、**芯片温度**、PSRAM、最小堆、主频
+- ② **8MB Flash 物理分区图**（BL/NVS/OTA/APP0/APP1/FS 按真实比例着色）
+  + 固件 / DRAM / PSRAM 三条占用条 + 最大可分配块（碎片化指标）
+- 左右倾斜切换两页，底部小球沿横条滑动指示
+
+想了解这些数字怎么来的（温度传感器、heap API、链接器 map），见 [技术栈.md](技术栈.md)。
 
 ---
 
@@ -87,8 +94,15 @@ HoloCubic :8082/api/deepseek                设备只收数字,没有任何 Key
 
 ## 二、手势与小球滑动动画
 
-翻页/反馈全部靠**倾斜设备**，不需要按键。底部有一条细横条和一颗 10px 小球，
+翻页/反馈全部靠**倾斜设备**，不需要按键。屏幕底部有一条细横条（120×4px）和一颗 10px 小球，
 每次动作都会先播一段动画再翻页，让"动作被识别到了"这件事有即时反馈。
+
+这套交互同时用在两个应用上：
+
+| 应用 | 页数 | 小球作用 |
+|---|---|---|
+| DeepSeek | 6 页 | 左右滑 = 翻页；放大/缩小 = 前后倾反馈 |
+| SysInfo | 2 页 | 左右滑 = 在"实时状态 / 内存分布图"之间切换 |
 
 | 手势 | 小球动画 | 页面行为 |
 |---|---|---|
@@ -101,17 +115,35 @@ HoloCubic :8082/api/deepseek                设备只收数字,没有任何 Key
 动画曲线：`ease_out`，去程 300ms → 停顿 100ms → 回程 300ms。
 横条 + 小球默认隐藏，动作后显示约 900ms 自动隐藏。
 
+### 实现方式（LVGL 原生动画，不依赖图片资源）
+
+```c
+// 小球是普通 lv_obj(10x10 圆角=LV_RADIUS_CIRCLE),横条是 120x4 的细条
+lv_anim_init(&anim);
+lv_anim_set_var(&anim, gui.ball);
+lv_anim_set_exec_cb(&anim, (lv_anim_exec_xcb_t)lv_obj_set_x);
+lv_anim_set_values(&anim, 115, target);   // 中间 x=115 → 端点 x=60/170
+lv_anim_set_time(&anim, 300);             // 去程
+lv_anim_set_playback_time(&anim, 300);    // 回程
+lv_anim_set_playback_delay(&anim, 100);   // 端点停顿
+lv_anim_set_path_cb(&anim, lv_anim_path_ease_out);
+lv_anim_start(&anim);
+```
+
+上下倾的小球缩放则用自定义 `exec_cb` 改 `lv_obj_set_size()` + 位置补偿（保持圆心不动），
+所以不需要任何 GIF/序列帧，整套动画**零图片资源**、只占几百字节代码。
+
 ### 防抖（一次倾斜只算一个动作）
 
 | 参数 | 值 | 作用 |
 |---|---|---|
-| `DEEPSEEK_GESTURE_REARM_MS` | 300 ms | 方向撤销 300ms 后才"重新上膛"，避免一次倾斜连翻多页 |
-| `DEEPSEEK_GESTURE_COOLDOWN_MS` | 700 ms | 两次动作最小间隔 |
-| `DEEPSEEK_IDLE_DIM_MS` | 30 s | 无操作关背光，任意手势唤醒 |
-| `DEEPSEEK_UI_REFRESH_MS` | 1 s | 数据刷新频率 |
+| `*_GESTURE_REARM_MS` | 300 ms | 方向撤销 300ms 后才"重新上膛"，避免一次倾斜连翻多页 |
+| `*_GESTURE_COOLDOWN_MS` | 700 ms | 两次动作最小间隔 |
+| `*_IDLE_DIM_MS` | 30 s | 无操作关背光，任意手势唤醒（DeepSeek） |
+| `*_UI_REFRESH_MS` | 1 s | 数据刷新频率 |
 
-参数都在 `src/app/deepseek/deepseek.cpp` 顶部；小球尺寸/位置/动画在
-`src/app/deepseek/deepseek_gui.c`。
+参数位置：`src/app/deepseek/deepseek.cpp`、`src/app/sysinfo/sysinfo_app.cpp` 顶部；
+小球尺寸/位置/动画在各自的 `*_gui.c`。
 
 ---
 
