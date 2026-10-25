@@ -236,7 +236,7 @@ static int capture_ota(const char *out_dir)
     char path[1024];
     ota_gui_init();
     ota_gui_load();
-    ota_gui_update("FEEDING", 62, "192.168.1.50", true);
+    ota_gui_update("FEEDING", 62, 1468000, 2360000, "192.168.1.50", true);
     lv_obj_invalidate(lv_scr_act());
     lvgl_settle();
     snprintf(path, sizeof(path), "%s/ota.png", out_dir);
@@ -246,7 +246,7 @@ static int capture_ota(const char *out_dir)
         printf("[pcsim] ota -> %s (%dx%d)\n", path, SIM_W, SIM_H);
     }
 
-    ota_gui_update("DONE", 100, "192.168.1.50", true);
+    ota_gui_update("DONE", 100, 2360000, 2360000, "192.168.1.50", true);
     lv_obj_invalidate(lv_scr_act());
     lvgl_settle();
     snprintf(path, sizeof(path), "%s/ota_done.png", out_dir);

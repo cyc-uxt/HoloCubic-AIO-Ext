@@ -12,26 +12,17 @@
 #define OTA_COL_AMBER 0xFFB020
 #define OTA_COL_RED 0xFF4D5E
 #define OTA_COL_BAR 0x1A3550
-#define OTA_COL_BELLY 0xE8F1F5
-#define OTA_COL_BLUSH 0xFF9BB0
-#define OTA_COL_EYE 0x08121F
 
-/* 鲸鱼娘:身体随进度变胖,气泡随进度增多。全部用 lv_obj 画,零图片资源。 */
+/* 干净的 OTA 进度页:标题 / 状态 / 大号百分比 / 进度条 / 字节数 / 地址 */
 typedef struct
 {
     lv_obj_t *scr;
     lv_obj_t *status;
-    lv_obj_t *body;
-    lv_obj_t *belly;
-    lv_obj_t *eye_l;
-    lv_obj_t *eye_r;
-    lv_obj_t *blush_l;
-    lv_obj_t *blush_r;
-    lv_obj_t *tail;
-    lv_obj_t *bubbles[3];
-    lv_obj_t *bar;
-    lv_obj_t *addr;
     lv_obj_t *pct;
+    lv_obj_t *bar;
+    lv_obj_t *bytes;
+    lv_obj_t *addr;
+    lv_obj_t *hint;
 } OtaGui;
 
 static OtaGui gui;
@@ -50,19 +41,6 @@ static lv_obj_t *mk_label(lv_obj_t *parent, int x, int y, int w,
     lv_obj_set_style_text_align(l, align, 0);
     lv_label_set_text(l, text);
     return l;
-}
-
-static lv_obj_t *mk_circle(lv_obj_t *parent, int size, uint32_t color)
-{
-    lv_obj_t *o = lv_obj_create(parent);
-    lv_obj_set_size(o, size, size);
-    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
-    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(o, 0, 0);
-    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_pad_all(o, 0, 0);
-    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);
-    return o;
 }
 
 static void sep(lv_obj_t *parent, int y)
@@ -89,59 +67,42 @@ void ota_gui_init(void)
 
     mk_label(gui.scr, 10, 3, 120, &lv_font_montserrat_24, OTA_COL_ACCENT,
              LV_TEXT_ALIGN_LEFT, "ota");
-    gui.status = mk_label(gui.scr, 130, 8, 100, &lv_font_montserrat_14,
+    gui.status = mk_label(gui.scr, 120, 8, 110, &lv_font_montserrat_14,
                           OTA_COL_DIM, LV_TEXT_ALIGN_RIGHT, "WAITING");
     sep(gui.scr, 31);
 
-    /* 气泡(越多 = 进度越满) */
-    gui.bubbles[0] = mk_circle(gui.scr, 10, OTA_COL_ACCENT);
-    gui.bubbles[1] = mk_circle(gui.scr, 7, OTA_COL_ACCENT);
-    gui.bubbles[2] = mk_circle(gui.scr, 5, OTA_COL_ACCENT);
-    lv_obj_set_style_bg_opa(gui.bubbles[0], LV_OPA_50, 0);
-    lv_obj_set_style_bg_opa(gui.bubbles[1], LV_OPA_50, 0);
-    lv_obj_set_style_bg_opa(gui.bubbles[2], LV_OPA_50, 0);
-    lv_obj_set_pos(gui.bubbles[0], 78, 64);
-    lv_obj_set_pos(gui.bubbles[1], 96, 52);
-    lv_obj_set_pos(gui.bubbles[2], 112, 66);
+    /* 大号百分比 */
+    gui.pct = mk_label(gui.scr, 0, 50, 240, &lv_font_montserrat_48,
+                       OTA_COL_TEXT, LV_TEXT_ALIGN_CENTER, "--%");
 
-    /* 尾巴(在身体后面) */
-    gui.tail = mk_circle(gui.scr, 26, OTA_COL_ACCENT);
-
-    /* 身体 + 肚皮 */
-    gui.body = mk_circle(gui.scr, 92, OTA_COL_ACCENT);
-    gui.belly = mk_circle(gui.scr, 56, OTA_COL_BELLY);
-
-    /* 眼睛 + 腮红 */
-    gui.eye_l = mk_circle(gui.scr, 7, OTA_COL_EYE);
-    gui.eye_r = mk_circle(gui.scr, 7, OTA_COL_EYE);
-    gui.blush_l = mk_circle(gui.scr, 9, OTA_COL_BLUSH);
-    gui.blush_r = mk_circle(gui.scr, 9, OTA_COL_BLUSH);
-
-    /* 进度条:先画轨道,再画填充(填充在上层) */
+    /* 进度条:轨道在下,填充在上 */
     lv_obj_t *track = lv_obj_create(gui.scr);
-    lv_obj_set_size(track, 216, 8);
-    lv_obj_set_pos(track, 12, 186);
+    lv_obj_set_size(track, 216, 12);
+    lv_obj_set_pos(track, 12, 124);
     lv_obj_set_style_bg_color(track, lv_color_hex(OTA_COL_BAR), 0);
     lv_obj_set_style_bg_opa(track, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(track, 0, 0);
-    lv_obj_set_style_radius(track, 4, 0);
+    lv_obj_set_style_radius(track, 6, 0);
     lv_obj_set_style_pad_all(track, 0, 0);
     lv_obj_clear_flag(track, LV_OBJ_FLAG_SCROLLABLE);
 
     gui.bar = lv_obj_create(gui.scr);
-    lv_obj_set_size(gui.bar, 4, 8);
-    lv_obj_set_pos(gui.bar, 12, 186);
+    lv_obj_set_size(gui.bar, 4, 12);
+    lv_obj_set_pos(gui.bar, 12, 124);
     lv_obj_set_style_bg_color(gui.bar, lv_color_hex(OTA_COL_ACCENT), 0);
     lv_obj_set_style_bg_opa(gui.bar, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(gui.bar, 0, 0);
-    lv_obj_set_style_radius(gui.bar, 4, 0);
+    lv_obj_set_style_radius(gui.bar, 6, 0);
     lv_obj_set_style_pad_all(gui.bar, 0, 0);
     lv_obj_clear_flag(gui.bar, LV_OBJ_FLAG_SCROLLABLE);
 
-    gui.pct = mk_label(gui.scr, 12, 44, 100, &lv_font_montserrat_20,
-                       OTA_COL_TEXT, LV_TEXT_ALIGN_LEFT, "--%");
-    gui.addr = mk_label(gui.scr, 12, 200, 216, &lv_font_montserrat_14,
-                        OTA_COL_DIM, LV_TEXT_ALIGN_LEFT, "NO WIFI");
+    /* 字节数 + 地址 + 提示 */
+    gui.bytes = mk_label(gui.scr, 12, 146, 216, &lv_font_montserrat_14,
+                         OTA_COL_DIM, LV_TEXT_ALIGN_CENTER, "--");
+    gui.addr = mk_label(gui.scr, 12, 176, 216, &lv_font_montserrat_20,
+                        OTA_COL_TEXT, LV_TEXT_ALIGN_CENTER, "NO WIFI");
+    gui.hint = mk_label(gui.scr, 12, 202, 216, &lv_font_montserrat_14,
+                        OTA_COL_DIM, LV_TEXT_ALIGN_CENTER, "down = exit");
 }
 
 void ota_gui_load(void)
@@ -167,21 +128,31 @@ void ota_gui_del(void)
     memset(&gui, 0, sizeof(gui));
 }
 
-/* 以 (cx,cy) 为中心摆放 */
-static void center_at(lv_obj_t *o, int cx, int cy, int w, int h)
+static void fmt_size(uint32_t bytes, char *out, size_t n)
 {
-    lv_obj_set_size(o, w, h);
-    lv_obj_set_pos(o, cx - w / 2, cy - h / 2);
+    if (bytes >= 1024UL * 1024UL)
+    {
+        snprintf(out, n, "%.1f MB", (double)bytes / (1024.0 * 1024.0));
+    }
+    else if (bytes >= 1024UL)
+    {
+        snprintf(out, n, "%lu.%lu KB", (unsigned long)(bytes / 1024UL),
+                 (unsigned long)((bytes % 1024UL) * 10UL / 1024UL));
+    }
+    else
+    {
+        snprintf(out, n, "%lu B", (unsigned long)bytes);
+    }
 }
 
-void ota_gui_update(const char *state, int percent, const char *addr,
-                    bool wifi_ok)
+void ota_gui_update(const char *state, int percent, uint32_t written,
+                    uint32_t total, const char *addr, bool wifi_ok)
 {
     if (gui.scr == NULL)
     {
         return;
     }
-    char buf[64];
+    char buf[80];
     int pct = percent < 0 ? 0 : (percent > 100 ? 100 : percent);
 
     if (state != NULL)
@@ -207,39 +178,19 @@ void ota_gui_update(const char *state, int percent, const char *addr,
         lv_obj_set_style_text_color(gui.status, lv_color_hex(c), 0);
     }
 
-    /* 鲸鱼娘变胖:92x84 → 156x132 */
-    int bw = 92 + pct * 64 / 100;
-    int bh = 84 + pct * 48 / 100;
-    const int cx = 118;
-    const int cy = 126;
-    center_at(gui.body, cx, cy, bw, bh);
-
-    center_at(gui.belly, cx, cy + bh / 5, bw * 62 / 100, bh * 52 / 100);
-
-    int eye_dx = bw / 5;
-    int eye_y = cy - bh / 8;
-    center_at(gui.eye_l, cx - eye_dx, eye_y, 7, 7);
-    center_at(gui.eye_r, cx + eye_dx, eye_y, 7, 7);
-    center_at(gui.blush_l, cx - eye_dx - 7, eye_y + 12, 9, 6);
-    center_at(gui.blush_r, cx + eye_dx + 7, eye_y + 12, 9, 6);
-
-    center_at(gui.tail, cx + bw / 2 + 6, cy + bh / 3, 26 + pct / 10,
-              22 + pct / 12);
-
-    /* 气泡:1 → 3 个 */
-    int shown = 1 + pct / 34;
-    for (int i = 0; i < 3; ++i)
+    if (percent >= 0)
     {
-        if (i < shown)
-        {
-            lv_obj_clear_flag(gui.bubbles[i], LV_OBJ_FLAG_HIDDEN);
-        }
-        else
-        {
-            lv_obj_add_flag(gui.bubbles[i], LV_OBJ_FLAG_HIDDEN);
-        }
+        snprintf(buf, sizeof(buf), "%d%%", pct);
+        lv_label_set_text(gui.pct, buf);
+        lv_obj_set_style_text_color(
+            gui.pct, lv_color_hex(pct >= 99 ? OTA_COL_GREEN : OTA_COL_TEXT), 0);
+    }
+    else
+    {
+        lv_label_set_text(gui.pct, "--%");
     }
 
+    /* 进度条宽度 = 216 × 真实写入比例 */
     int w = 216 * pct / 100;
     if (w < 4)
     {
@@ -251,16 +202,20 @@ void ota_gui_update(const char *state, int percent, const char *addr,
                                                      : OTA_COL_ACCENT),
                               0);
 
-    if (percent >= 0)
+    /* 已传 / 总量 */
+    if (total > 0)
     {
-        snprintf(buf, sizeof(buf), "%d%%", pct);
-        lv_label_set_text(gui.pct, buf);
+        char a[16];
+        char b[16];
+        fmt_size(written, a, sizeof(a));
+        fmt_size(total, b, sizeof(b));
+        snprintf(buf, sizeof(buf), "%s / %s", a, b);
+        lv_label_set_text(gui.bytes, buf);
     }
     else
     {
-        lv_label_set_text(gui.pct, "--%");
+        lv_label_set_text(gui.bytes, "waiting for upload");
     }
-
     if (addr != NULL)
     {
         if (wifi_ok)

@@ -17,6 +17,7 @@
 
 #define OTA_APP_NAME "OTA"
 #define OTA_UI_REFRESH_MS 400UL
+#define OTA_UI_REFRESH_BUSY_MS 150UL
 
 struct OtaRunData
 {
@@ -60,8 +61,9 @@ static int ota_init(AppController *sys)
 
     ota_service_ui_visible(true);
     ota_gui_init();
-    ota_gui_update(service_state(), ota_service_percent(), ota_service_ip(),
-                   ota_service_wifi_ok());
+    ota_gui_update(service_state(), ota_service_percent(),
+                   ota_service_written(), ota_service_total(),
+                   ota_service_ip(), ota_service_wifi_ok());
 
     /* 服务已在系统层启动;这里只确保 WiFi 已按要求连接(无 WiFi 则开热点) */
     if (sys->sys_cfg.ssid_0.length() == 0)
@@ -118,10 +120,13 @@ static void ota_process(AppController *sys, const ImuAction *act_info)
     }
 
     uint32_t now = millis();
-    if ((now - run_data->last_ui_ms) >= OTA_UI_REFRESH_MS)
+    uint32_t interval = ota_service_uploading() ? OTA_UI_REFRESH_BUSY_MS
+                                                 : OTA_UI_REFRESH_MS;
+    if ((now - run_data->last_ui_ms) >= interval)
     {
         run_data->last_ui_ms = now;
         ota_gui_update(service_state(), ota_service_percent(),
+                       ota_service_written(), ota_service_total(),
                        ota_service_ip(), ota_service_wifi_ok());
     }
 
