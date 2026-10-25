@@ -28,7 +28,11 @@ OTA 升级需要两个槽交替写入，所以一旦开 OTA，单槽就变成 **
 - 改动量：复制 2 个目录 + 注册 2 行
 - 首次仍然要 USB 烧一次（因为加进了新代码）
 
-步骤见下面「三、通用步骤」，然后跳过第四节。
+**最快的做法**：直接下载 [`holocubic-minimal-ext.zip`](holocubic-minimal-ext.zip)（97 KB），
+解压得到 `deepseek/` + `sysinfo/` + 一份三步说明，拖进 `src/app/` 即可。
+（zip 由 `tools/make_minimal_pkg.py` 生成，源码更新后可重新打包。）
+
+不想用 zip 就按下面「三、通用步骤」手工做，然后跳过第四节。
 
 ---
 
