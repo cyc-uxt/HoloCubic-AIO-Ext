@@ -263,13 +263,22 @@ curl.exe -H "X-OTA-Token: <token>" http://192.168.1.50:8083/ver
 
 ---
 
-## 四、仓库结构（只含自研部分）
+## 四、仓库结构（单仓库，含三个 APP）
+
+三个 APP 共用同一套固件框架与中文字体，因此放在**同一个仓库**里：
+ESP32 一次烧录的是整包固件，若拆成三个仓库，任何一份单独拿出来都编译不出来。
+
+| APP | 目录 | 说明 |
+|---|---|---|
+| **DeepSeek** | `src/app/deepseek/` | 6 页用量 UI + `:8082` 接收电脑推送的数据 |
+| **OTA** | `src/app/ota_app/` + `src/app/ota_service/` | 状态面板 + 系统级升级服务（`:8083`，开机常驻） |
+| **SysInfo** | `src/app/sysinfo/` | 2 页系统信息 + 内存分布图 |
 
 ```
 src/app/deepseek/     DeepSeek APP(6 页 UI、数据解析、中文字体子集)
 src/app/ota_app/      OTA 状态面板 APP(显示地址/状态/进度)
 src/app/ota_service/  系统级 OTA 服务(开机常驻,:8083)
-src/app/sysinfo/      系统信息 APP(RAM/Flash/PSRAM 实时占用)
+src/app/sysinfo/      系统信息 APP(RAM/Flash/PSRAM 实时占用 + 内存分布图)
 integration/          接入上游的完整改动说明(必读)
 ota/                  分区表、OTA 桥固件入口、一键升级脚本
 pcsim/                LVGL 8.3 + SDL2 的 PC 模拟器(不插设备调 UI)
