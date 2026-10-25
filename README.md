@@ -6,6 +6,11 @@
 
 > 本仓库只包含自研部分（DeepSeek APP、OTA 服务、PC 模拟器、脚本、文档），
 > **不含上游 HoloCubic_AIO 源码与第三方库**。接入方法见 [`integration/README.md`](integration/README.md)。
+>
+> **原版 HoloCubic 用户请注意**：接入指南里分了两条路径——
+> **路径 A** 只装 APP，不用改分区表（最简单）；
+> **路径 B** 要开 WiFi OTA，则必须先换成双槽分区表（每槽 3.13MB）、做一次 USB 刷机，
+> 并且固件要瘦身到 3.1MB 以内（原版全量约 3.6MB 放不下）。
 
 ---
 

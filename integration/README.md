@@ -1,128 +1,182 @@
-# 集成说明(如何把这套扩展接进上游 HoloCubic_AIO)
+# 接入指南：把扩展装进原版 HoloCubic
 
-本仓库**不包含**上游 HoloCubic_AIO 的源码(系统框架、驱动、其他 APP、LVGL 等),
-只提供 DeepSeek APP / OTA 升级 这两部分扩展,以及接入上游所需的全部改动。
+面向"手上是原版 HoloCubic（官方/上游固件），想加上 DeepSeek / SysInfo / OTA"的人。
 
-## 前置条件
+> 本仓库**不含**上游 HoloCubic_AIO 源码，请自备与其许可证相符的工程副本。
 
-- 上游工程:**HoloCubic_AIO**(AIO 2.1.10.9,ESP32-S3 / 240×240 / 8MB flash)
-- 平台:PlatformIO + Arduino 框架(`espressif32@~6.4.0`)
+---
 
-## 一、复制目录
+## 0. 先确认三件事
 
-把本仓库的这两个目录,原样复制到上游工程的 `src/app/` 下:
+| 检查项 | 怎么查 | 影响 |
+|---|---|---|
+| **Flash 大小**：8MB 还是 16MB | 上游 `platformio.ini` 里的 `board_upload.flash_size`，或看模块型号（N8R8 = 8MB） | 决定用哪张分区表、能不能开双槽 OTA |
+| **上游版本** | 2.1.10.9（本项目验证过的版本） | 版本差异过大时 `app_conf.h` / `HoloCubic_AIO.cpp` 结构可能不同 |
+| **能否接受一次 USB 刷机** | — | 改分区表必须 USB；不改分区表也需要 USB 首次安装 |
+
+**关键差异：原版只有一个 app 分区（6.25MB）。**
+OTA 升级需要两个槽交替写入，所以一旦开 OTA，单槽就变成 **3.13MB / 槽**。
+原版全量固件约 3.6MB，**放不进双槽**，必须先瘦身。
+
+---
+
+## 路径 A：只装 APP，不开 OTA（最简单，推荐先做）
+
+适合：只想看 DeepSeek 数据、看内存；升级仍用 USB。
+
+- 分区表：**不用改**（沿用上游 `FLASH_8MB.csv`，单槽 6.25MB）
+- 改动量：复制 2 个目录 + 注册 2 行
+- 首次仍然要 USB 烧一次（因为加进了新代码）
+
+步骤见下面「三、通用步骤」，然后跳过第四节。
+
+---
+
+## 路径 B：连 OTA 一起装（免线升级）
+
+适合：希望以后改完代码直接 WiFi 推送。代价是分区表要换、固件要瘦身。
+
+### B1. 空间预算（必须先算）
+
+| 项 | 大小 |
+|---|---|
+| 单槽（原版） | 6.25 MB |
+| 双槽每槽（8MB flash） | **3.13 MB** |
+| 双槽每槽（16MB flash） | **7.00 MB** |
+| 本项目瘦身后固件 | 2.16 MB ✅ |
+| 上游全量固件（未裁剪） | ≈3.6 MB ❌ 放不进 8MB 双槽 |
+
+结论：**8MB 机器必须先裁剪 APP**，把固件压到 3.1MB 以下（本项目关掉了
+纪念日/旧版天气/番茄钟/示例模板等，省了约 800KB）。
+
+### B2. 选择分区表
+
+| Flash | 用哪张 | 布局 |
+|---|---|---|
+| 8MB | `ota/FLASH_OTA_8MB.csv` | app0 3.13M + app1 3.13M + spiffs 1.5M |
+| 16MB | `ota/FLASH_OTA_16MB.csv` | app0 7M + app1 7M + spiffs 1.94M |
+
+在 `platformio.ini` 里指向它：
+
+```ini
+board_build.partitions = ota/FLASH_OTA_8MB.csv
+board_upload.flash_size = 8MB
+```
+
+### B3. 首次必须 USB 刷机（一次性）
+
+分区表运行时无法自改，所以第一次只能插线：
+
+```bash
+python -m platformio run -e esp32-s3-devkitc-1 -t upload --upload-port COM3
+```
+
+**这次刷机会带来三个副作用，务必提前知道：**
+
+1. **SPIFFS 分区位置/大小变了**（0x650000/1.5M → 0x670000/1.47M），
+   原文件系统会被判为无效并**自动格式化**——如果里面有图片/配置，先备份；
+2. **WiFi 配置需要重新填**（nvs 一般保留，但换了分区表后建议重进设置页确认）；
+3. 原来的"开机自启 APP"设置可能失效，需要重新指定。
+
+### B4. 刷完之后的升级流程
+
+```powershell
+# 改完代码 → 编译 → WiFi 推送 → 自动核对版本
+ota\flash.ps1 -Target <设备IP>
+```
+
+设备会把自己的 IP 显示在 DeepSeek APP 底部（`:8082`）；OTA 服务监听 `:8083`，
+**开机即在**，不需要进任何 APP。
+
+---
+
+## 三、通用步骤（两条路径都要做）
+
+### 1. 复制目录到上游的 `src/app/`
 
 ```
-src/app/deepseek/      DeepSeek APP(6 页 UI + 数据解析)
-src/app/ota_app/       OTA 状态面板 APP
-src/app/ota_service/   系统级 OTA 服务(开机常驻)
+src/app/deepseek/     DeepSeek APP（6 页）
+src/app/sysinfo/      SysInfo APP（2 页：实时状态 + 内存分布图）
+src/app/ota_app/      OTA 状态面板（开 OTA 才需要）
+src/app/ota_service/  系统级 OTA 服务（开 OTA 才需要）
 ```
 
-## 二、打开 APP 开关
-
-编辑上游的 `src/app/app_conf.h`,在文件末尾(`#endif` 之前)加入:
+### 2. 打开开关：`src/app/app_conf.h`（末尾 `#endif` 之前）
 
 ```c
-// DeepSeek 余额/用量 APP（WiFi HTTP :8082，数据来自 DSH cost-meter）
 #define APP_DEEPSEEK_USE 1
 #if APP_DEEPSEEK_USE
 #include "app/deepseek/deepseek.h"
 #endif
 
-// OTA 无线升级 APP（WiFi HTTP :8083，整机固件升级）
-#define APP_OTA_USE 1
+#define APP_SYSINFO_USE 1
+#if APP_SYSINFO_USE
+#include "app/sysinfo/sysinfo.h"
+#endif
+
+#define APP_OTA_USE 1          // 路径 A 不需要
 #if APP_OTA_USE
 #include "app/ota_app/ota_app.h"
 #endif
 ```
 
-## 三、注册 APP 并启动系统级 OTA 服务
-
-编辑上游的 `src/HoloCubic_AIO.cpp`:
-
-### 1) 顶部 include(在 `#include "app/app_conf.h"` 之后)
+### 3. 注册 APP + 启动系统级 OTA：`src/HoloCubic_AIO.cpp`
 
 ```c
-#if APP_OTA_USE
-#include "app/ota_service/ota_service.h"
-#endif
+// 顶部
+#include "app/ota_service/ota_service.h"   // 仅路径 B
+
+// setup()：读完配置之后
+ota_service_init(&app_controller->sys_cfg);   // 仅路径 B
+
+// 注册 APP（和其它 app_install 放一起）
+app_controller->app_install(&deepseek_app);
+app_controller->app_install(&sysinfo_app);
+app_controller->app_install(&ota_app);        // 仅路径 B
+
+// loop() 末尾
+ota_service_loop();                            // 仅路径 B
 ```
 
-### 2) `setup()` 里读取配置之后
-
-```c
-    app_controller->read_config(&app_controller->sys_cfg);
-    app_controller->read_config(&app_controller->mpu_cfg);
-    app_controller->read_config(&app_controller->rgb_cfg);
-
-#if APP_OTA_USE
-    /* 系统级 OTA:开机即连 WiFi 并监听 :8083,与当前 APP 无关 */
-    ota_service_init(&app_controller->sys_cfg);
-#endif
-```
-
-### 3) 注册 APP(和其他 `app_install` 放一起)
-
-```c
-#if APP_DEEPSEEK_USE
-    app_controller->app_install(&deepseek_app);
-#endif
-#if APP_OTA_USE
-    app_controller->app_install(&ota_app);
-#endif
-```
-
-### 4) `loop()` 末尾
-
-```c
-    app_controller->main_process(act_info);
-#if APP_OTA_USE
-    ota_service_loop();
-#endif
-```
-
-## 四、分区表(启用 OTA 必做)
-
-当前上游默认是**单 app 槽**(`FLASH_8MB.csv`,app0 6.25MB),OTA 无处写入。
-使用本仓库 `ota/FLASH_OTA_8MB.csv` 替换,并在 `platformio.ini` 指向它:
-
-```ini
-board_build.partitions = ota/FLASH_OTA_8MB.csv
-```
-
-分区结构(8MB flash):
-
-| 分区 | 偏移 | 大小 |
-|---|---|---|
-| nvs | 0x9000 | 20K |
-| otadata | 0xE000 | 8K |
-| app0 (ota_0) | 0x10000 | 3.25M |
-| app1 (ota_1) | 0x340000 | 3.25M |
-| spiffs | 0x670000 | 1.5M |
-
-> 改分区表后**必须用 USB 重新烧录一次**;之后升级都可以 WiFi 完成。
-
-## 五、编译与烧录
+### 4. 编译
 
 ```bash
-# 编译
 python -m platformio run -e esp32-s3-devkitc-1
-
-# 首次 USB(写分区表)
-python -m platformio run -e esp32-s3-devkitc-1 -t upload --upload-port COM3
-
-# 之后走 WiFi(需要 ota/platformio_ota.ini,见 ota/README.md)
-ota\flash.ps1 -Target <设备IP>
 ```
 
-## 六、字体
+看输出的 `Flash: [====   ] xx.x%`：路径 B 要求 **≤ 3.1MB**（8MB 机器）。
 
-DeepSeek APP 使用子集中文字体 `src/app/deepseek/font_zh18/24/40.c`,
-如需新增中文,运行 `tools/regen_font_zh18.py` 重新生成(需要 `lv_font_conv`)。
+---
 
-## 七、说明
+## 四、DeepSeek 数据从哪来（必须电脑端配合）
 
-- 本仓库代码基于 HoloCubic_AIO 的 APP 框架开发,但**不包含**其源码与资源;
-- 上游工程的版权归原作者所有,请遵守其许可证;
-- 本仓库仅包含 `src/app/deepseek`、`src/app/ota_app`、`src/app/ota_service`、
-  `pcsim`(PC 模拟器)、`tools`(脚本)、`ota`(升级工具与分区表)等自研部分。
+设备本身不联网查 DeepSeek，数字由电脑上的桥推送：
+
+```
+DSH 的 dsh-cost-meter 账本  →  tools/deepseek_bridge.py  →  设备 :8082
+```
+
+1. 电脑需安装 **DSH（DeepSeek Harness）+ `dsh-cost-meter` 插件**（它负责记账）；
+2. 进入 DeepSeek APP，屏幕底部会显示设备 IP；
+3. 电脑运行：
+
+```bash
+python tools/deepseek_bridge.py --device http://<设备IP>:8082 --interval 10
+```
+
+- 没有 DSH 也没关系：设备只会显示 `无数据`，**SysInfo / OTA 完全不受影响**；
+- 想显示 OpenCode Go 额度：在 DSH 里开启「设置 → 费用 → 额度 → OpenCode Go」。
+
+---
+
+## 五、常见问题
+
+| 现象 | 原因 / 解决 |
+|---|---|
+| 编译报 `multiple definition of setup()` | 用的是 OTA 桥环境（它排除了 `main.cpp`/`HoloCubic_AIO.cpp`），正常固件别用那个 env |
+| 烧完开机黑屏 | 可能刷成了 `ota/src/main_ota.cpp` 那套**桥固件**（它不点屏，只做 OTA） |
+| `Flash` 超 100% / 链接失败 | 双槽放不下：关掉不用的 APP（`app_conf.h` 里置 0），或改用 16MB 分区表 |
+| OTA 推送返回 401 | 固件里的 token 与脚本不一致；token 编译进固件，改完要重新烧 |
+| OTA 推送返回 200 但版本没变 | 必须用 `curl -F`（multipart）；`application/octet-stream` 原始体不会被当作上传处理 |
+| 升级后设备失联 | 系统级 OTA 服务会开机自连；若没连上，检查 WiFi 配置是否还在 |
+| 屏幕中文变方块 | 字体是子集，新增中文文案需用 `tools/regen_font_zh18.py` 重新生成 |

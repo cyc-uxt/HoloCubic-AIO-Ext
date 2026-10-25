@@ -1,0 +1,7 @@
+# Name,   Type, SubType, Offset,   Size, Flags
+# 16MB flash 双 app 布局(每槽 7MB),用于 16MB 版本的 HoloCubic
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xe000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x700000,
+app1,     app,  ota_1,    0x710000, 0x700000,
+spiffs,   data, spiffs,   0xe10000, 0x1f0000,
