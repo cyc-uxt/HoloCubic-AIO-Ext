@@ -29,8 +29,8 @@ cmd = [
     "--font", FONT, "--size", "18", "--bpp", "4", "--format", "lvgl",
     "--no-compress", "-r", "0x20-0x7F", "--symbols", symbols,
     "--lv-include", "lvgl.h", "--lv-font-name", "font_zh18",
-    "-o", str(ROOT / "src" / "app" / "deepseek" / "font_zh18.c"),
+    "-o", "src/app/deepseek/font_zh18.c",
 ]
 print(" ".join(cmd)[:120], "...")
-rc = subprocess.run(cmd).returncode
+rc = subprocess.run(cmd, cwd=str(ROOT)).returncode
 sys.exit(rc)

@@ -1,7 +1,7 @@
 /*******************************************************************************
  * Size: 18 px
  * Bpp: 4
- * Opts: --font C:\Windows\Fonts\simhei.ttf --size 18 --bpp 4 --format lvgl --no-compress -r 0x20-0x7F --symbols 深度求索余额赠送充值今日请模型消费缓存命中输出推理总计时段高峰空闲下次切换未节假周一至五在线陈旧无数据离近七天价格当前等待用量记录读取入元百万套餐小重置平均传速月剩订阅升级接收写完失败启固件网络上进确认识别系统信息内闪运行间号最已堆片温可合主频 --lv-include lvgl.h --lv-font-name font_zh18 -o E:\VS_embedded\VS_ESP32\S3-25.4mm_AIO_2.0\src\app\deepseek\font_zh18.c
+ * Opts: --font C:\Windows\Fonts\simhei.ttf --size 18 --bpp 4 --format lvgl --no-compress -r 0x20-0x7F --symbols 深度求索余额赠送充值今日请模型消费缓存命中输出推理总计时段高峰空闲下次切换未节假周一至五在线陈旧无数据离近七天价格当前等待用量记录读取入元百万套餐小重置平均传速月剩订阅升级接收写完失败启固件网络上进确认识别系统信息内闪运行间号最已堆片温可合主频 --lv-include lvgl.h --lv-font-name font_zh18 -o src/app/deepseek/font_zh18.c
  ******************************************************************************/
 
 #ifdef LV_LVGL_H_INCLUDE_SIMPLE
