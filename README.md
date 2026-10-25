@@ -1,93 +1,212 @@
 # HoloCubic：DeepSeek / OpenCode Go 用量屏 + WiFi OTA 升级
 
 给 [HoloCubic_AIO](https://github.com/ClimbSnail/HoloCubic_AIO)（ESP32-S3 · 240×240 · 8MB flash）
-写的**扩展包**：一块桌面小屏实时显示 DeepSeek / OpenCode Go 的用量，并且支持整机
-固件通过 WiFi 升级（不再插 USB）。
+写的**扩展包**：一块桌面小屏实时显示 DeepSeek / OpenCode Go 用量，靠**倾斜手势**翻页，
+并且支持**整机固件 WiFi 升级**（不用插 USB）。
 
-> 本仓库**只包含自研部分**（DeepSeek APP、OTA 服务、PC 模拟器、脚本、文档），
-> **不包含上游 HoloCubic_AIO 的源码/资源**。接入方法见 [`integration/README.md`](integration/README.md)。
+> 本仓库只包含自研部分（DeepSeek APP、OTA 服务、PC 模拟器、脚本、文档），
+> **不含上游 HoloCubic_AIO 源码与第三方库**。接入方法见 [`integration/README.md`](integration/README.md)。
 
-## 功能
+---
 
-### 1. DeepSeek APP（6 页，左/右倾斜翻页）
+## 界面预览（6 页，倾斜翻页）
+
+| ① 余额 | ② 今日消费 | ③ 缓存命中 |
+|---|---|---|
+| ![page0](docs/pcsim/page0.png) | ![page1](docs/pcsim/page1.png) | ![page2](docs/pcsim/page2.png) |
+
+| ④ 计费时段 | ⑤ OpenCode Go 套餐 | ⑥ Go 模型用量 |
+|---|---|---|
+| ![page3](docs/pcsim/page3.png) | ![page4](docs/pcsim/page4.png) | ![page5](docs/pcsim/page5.png) |
+
+- 第 5 / 6 页顶部标题会从蓝色 `deepseek` 切换为黑色 `opencode`
+- 截图由 `pcsim`（LVGL 8.3 + SDL2 的 PC 模拟器）直接渲染**固件真实 GUI 源码**产出，不是设计稿
+
+---
+
+## 一、DeepSeek APP
 
 | 页 | 内容 |
 |---|---|
-| 1 | 余额、赠送/充值、今日消费、请求数、当前模型 |
-| 2 | 今日消费、用量、请求、近七天柱状图 |
-| 3 | 缓存命中率 + 进度条、缓存读取/输入/输出/推理 token |
-| 4 | 计费时段：高峰/空闲、下次切换倒计时、当前单价 |
-| 5 | **OpenCode Go 套餐**：5h 窗口用量（大字+进度条）、重置倒计时、近 3 次平均输出速度、周/月用量，标题显示黑色 `opencode` |
-| 6 | **Go 模型用量**：按真实用量降序 Top 5 |
+| 1 余额 | 余额（CNY/USD）、赠送/充值、今日消费、请求数、当前模型 |
+| 2 今日消费 | 今日消费、用量、请求数、近七天消费柱状图 |
+| 3 缓存命中 | 命中率大字 + 进度条、缓存读取 / 输入 / 输出 / 推理 token |
+| 4 计费时段 | 高峰 / 空闲、下次切换倒计时、当前单价、峰谷规则 |
+| 5 OpenCode Go | 5h 滚动窗口用量（大字 + 进度条，绿/黄/红三档）、重置倒计时、**近 3 次平均输出速度**、周用量、月用量 |
+| 6 Go 模型用量 | 套餐支持模型按**真实用量降序** Top 5 |
 
-![DeepSeek Go 页](docs/pcsim/page4.png)
-
-### 2. 系统级 OTA（整机固件 WiFi 升级）
-
-- 开机即连 WiFi 并监听 `:8083`，**不管当前在哪个 APP / 主菜单**都能升级
-- 双 app 分区交替写入（ota_0 / ota_1），升级中旧固件完好，断电可回滚
-- **token 鉴权**（`X-OTA-Token` 头或 `?t=` 查询参数），ArduinoOTA 通道同样加密
-- 端点：`GET /`、`GET /ver`（build/tag/uptime/slot）、`GET /update`（浏览器上传页）、`POST /firmware`
-- PC 一键脚本：`ota/flash.ps1 -Target <IP>`（编译 → 推送 → 自动核对 tag）
-
-```powershell
-# 日常升级:一条命令,约 25 秒,不用插线
-ota\flash.ps1 -Target 192.168.1.4
-```
-
-## 数据来源与安全
+### 数据来源（设备端零密钥）
 
 ```
-~/.dsh/storages/cost-meter/ledger.json      DSH cost-meter 账本(仅数字)
+~/.dsh/storages/cost-meter/ledger.json      DSH cost-meter 账本(只有数字)
         │ ①
-tools/deepseek_bridge.py                    电脑端:解析账本 + 近3次输出速度
+tools/deepseek_bridge.py                    电脑端:解析账本 + 算近3次输出速度
         │ ②  直连官方额度接口
 https://opencode.ai/zen/go/v1/usage         5h/weekly/monthly 百分比 + 重置时间
-        │ ③  局域网 HTTP,每 10 秒
-HoloCubic :8082/api/deepseek                设备只收数字,无任何密钥
+        │ ③  局域网 HTTP,每 10 秒一次
+HoloCubic :8082/api/deepseek                设备只收数字,没有任何 Key
 ```
 
-- 设备端**没有**任何 API Key / 登录态；
-- OpenCode Go 的 Key 只在电脑端由桥读取（DSH 凭据库），不入仓库、不上设备；
-- OTA 端口带 token 校验，但仍是 HTTP 明文，公网使用建议套 VPN。
+- 设备端**没有** API Key / 登录态；即使设备被拿走也拿不到凭据
+- OpenCode Go 的 Key 只在电脑端由桥从 DSH 凭据库读取，不入仓库、不上设备
+- 「平均传输速度」= 最近 3 次模型调用的输出速度均值
+  （输出 tokens ÷ 相邻调用完成间隔，间隔 >180s 的样本剔除）
 
-## 仓库结构（只含自研部分）
+---
+
+## 二、手势与小球滑动动画
+
+翻页/反馈全部靠**倾斜设备**，不需要按键。底部有一条细横条和一颗 10px 小球，
+每次动作都会先播一段动画再翻页，让"动作被识别到了"这件事有即时反馈。
+
+| 手势 | 小球动画 | 页面行为 |
+|---|---|---|
+| **左倾** | 小球沿横条**向左滑到端点**，暂停 100ms，再滑回中间 | 上一页 |
+| **右倾** | 小球沿横条**向右滑到端点**，暂停 100ms，再滑回中间 | 下一页 |
+| **上倾 / 前倾** | 横条隐藏，小球**原地放大**（10px → 20px，再缩回） | 无（纯反馈） |
+| **下倾 / 后仰** | 横条隐藏，小球原地缩小，随后 | **直接退出 APP** |
+| **摇晃** | — | 立即刷新 UI |
+
+动画曲线：`ease_out`，去程 300ms → 停顿 100ms → 回程 300ms。
+横条 + 小球默认隐藏，动作后显示约 900ms 自动隐藏。
+
+### 防抖（一次倾斜只算一个动作）
+
+| 参数 | 值 | 作用 |
+|---|---|---|
+| `DEEPSEEK_GESTURE_REARM_MS` | 300 ms | 方向撤销 300ms 后才"重新上膛"，避免一次倾斜连翻多页 |
+| `DEEPSEEK_GESTURE_COOLDOWN_MS` | 700 ms | 两次动作最小间隔 |
+| `DEEPSEEK_IDLE_DIM_MS` | 30 s | 无操作关背光，任意手势唤醒 |
+| `DEEPSEEK_UI_REFRESH_MS` | 1 s | 数据刷新频率 |
+
+参数都在 `src/app/deepseek/deepseek.cpp` 顶部；小球尺寸/位置/动画在
+`src/app/deepseek/deepseek_gui.c`。
+
+---
+
+## 三、系统级 WiFi OTA（整机固件升级）
+
+**核心特点：不用进任何 APP，也不用插 USB。**
+
+开机时 `setup()` 就把 WiFi 连上并监听 `:8083`，与当前停在哪个 APP/主菜单无关，
+所以随时可以推送整机固件。
+
+```
+setup():  read_config → ota_service_init()   // 连 WiFi + 起 :8083
+loop():   app_controller->main_process() → ota_service_loop()
+                                              └─ WebServer / ArduinoOTA 轮询
+```
+
+### 升级流程（双 app 分区交替）
+
+```
+设备运行 app0 ──写新固件到──> app1(此时 app0 完好,可回滚)
+     │                          │
+     └── 改 otadata ────────────┘
+                    │
+              重启 → bootloader 启动 app1 = 新整机固件
+```
+
+| 分区 | 偏移 | 大小 |
+|---|---|---|
+| nvs | 0x9000 | 20K（WiFi/配置，升级不动） |
+| otadata | 0xE000 | 8K |
+| app0 (ota_0) | 0x10000 | 3.25M |
+| app1 (ota_1) | 0x340000 | 3.25M |
+| spiffs | 0x670000 | 1.5M（文件系统，升级不动） |
+
+### 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/` | 服务信息 |
+| GET | `/ver` | `build` / `tag` / `uptime_s` / `slot`，用于确认是否真的换槽重启 |
+| GET | `/update` | 浏览器上传页（选择 bin 直接刷） |
+| POST | `/firmware` | 固件上传（multipart，需 token） |
+| — | ArduinoOTA | `pio run -t upload --upload-port <IP>` |
+
+### 安全
+
+- **token 鉴权**：`X-OTA-Token: <token>` 请求头，或 `?t=<token>` 查询参数
+- 未通过 → `401`，上传流直接丢弃，不进入 `Update`
+- ArduinoOTA 使用同一 token 作为密码
+- token 与 WiFi 密码只存在于本地 `ota/platformio_ota.ini`（已 gitignore），仓库只放 `.example`
+
+### 一键升级
+
+```powershell
+# 编译 → 推送 → 自动核对 tag(约 25 秒)
+ota\flash.ps1 -Target 192.168.1.4
+
+# 首次安装(USB,写双槽分区表)
+ota\flash.ps1 -First -Port COM3
+```
+
+手动等价写法：
+
+```powershell
+python -m platformio run --project-conf ota/platformio_ota.ini -e esp32-s3-devkitc-1-app-ota
+curl.exe -F "firmware=@.pio/build/esp32-s3-devkitc-1-app-ota/firmware.bin" `
+         -H "X-OTA-Token: <token>" http://192.168.1.4:8083/firmware
+curl.exe -H "X-OTA-Token: <token>" http://192.168.1.4:8083/ver
+```
+
+### 网络范围
+
+推送模式：**电脑要能路由到设备 IP 的 8083 端口**，不要求同一个 WiFi。
+
+| 场景 | 能否升级 |
+|---|---|
+| 同一局域网 | ✅ |
+| 跨子网/另一 AP，但内网互通 | ✅（用 IP，mDNS 跨子网无效） |
+| 设备在 NAT 后（异地） | ❌ 需要端口转发 / VPN |
+| 设备有公网 IP | ⚠️ 能，但必须先开 token，否则等于公开烧录口 |
+
+---
+
+## 四、仓库结构（只含自研部分）
 
 ```
 src/app/deepseek/     DeepSeek APP(6 页 UI、数据解析、中文字体子集)
-src/app/ota_app/      OTA 状态面板 APP
-src/app/ota_service/  系统级 OTA 服务(开机常驻)
+src/app/ota_app/      OTA 状态面板 APP(显示地址/状态/进度)
+src/app/ota_service/  系统级 OTA 服务(开机常驻,:8083)
 integration/          接入上游的完整改动说明(必读)
 ota/                  分区表、OTA 桥固件入口、一键升级脚本
 pcsim/                LVGL 8.3 + SDL2 的 PC 模拟器(不插设备调 UI)
-tools/                数据桥、内存分布报告、字体生成、串口/调试脚本
+tools/                数据桥、内存分布报告、字体生成、调试脚本
 docs/                 截图与内存分布图
 OTA方案.md            OTA 设计、分区、踩坑与 SOP
-问题原因与改版.md       调试时间线(含历史问题记录)
+问题原因与改版.md       调试时间线
 README_DEEPSEEK.md    DeepSeek APP 详细字段说明
 ```
 
-## PC 模拟器（不插设备调 UI）
+## 五、PC 模拟器（不插设备调 UI）
+
+用 LVGL 8.3 + SDL2 直接编译**固件里的 GUI 源码**，渲染结果就是真机效果：
 
 ```powershell
 cd pcsim
-.\build.ps1                        # CMake + MinGW
-.\build\pcsim.exe ..\docs\pcsim    # 批量生成 6 页截图
-.\build\pcsim.exe ..\docs\pcsim --interactive   # 开窗交互
+.\build.ps1                                     # CMake + MinGW 构建
+.\build\pcsim.exe ..\docs\pcsim                 # 批量生成 6 页截图
+.\build\pcsim.exe ..\docs\pcsim --interactive   # 开窗调试
 # ← → 翻页,↑ ↓ 小球,1~6 跳页,Esc 退出
 ```
 
-## 内存占用
+## 六、内存占用
 
-用 `tools/mem_map_report.py` 解析链接器 map，生成方框分布图：
+`tools/mem_map_report.py` 解析链接器 map，生成方框分布图（含 Flash/RAM/物理分区/Top 单文件）：
 
 ![内存分布](docs/mem_report.png)
 
-当前瘦身版：**2,224,960 B / 3.25MB 槽 = 67.9%**（关闭纪念日/旧天气/番茄钟/示例模板后）。
+当前瘦身版：**2,224,960 B / 3.25MB 槽 = 67.9%**
+（关闭纪念日/旧版天气/番茄钟/示例模板后，省下约 806KB）
+
+```powershell
+python tools/mem_map_report.py     # 每次编译后重跑
+```
 
 ## 许可与致谢
 
-- 本仓库代码基于 **HoloCubic_AIO 2.1.10.9** 的 APP 框架开发，仅发布自研扩展部分；
-  上游工程的版权归其原作者（ClimbSnail）所有，请遵守上游许可证。
-- 依赖的第三方库（LVGL、ArduinoJson、TFT_eSPI 等）各有其许可证，未包含在本仓库中。
-- 使用本仓库前请自备符合许可要求的上游工程副本。
+- 本项目基于 **HoloCubic_AIO 2.1.10.9**（作者 ClimbSnail）的 APP 框架开发，
+  仅发布自研扩展部分；上游工程版权归原作者，使用前请自备符合其许可的副本。
+- 依赖的第三方库（LVGL、ArduinoJson、TFT_eSPI 等）各有自己的许可证，均未包含在本仓库。
