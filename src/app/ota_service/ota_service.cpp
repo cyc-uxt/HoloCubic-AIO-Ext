@@ -25,6 +25,9 @@
 
 #define OTA_SVC_PORT 8083
 #define OTA_SVC_WIFI_RETRY_MS 12000UL
+#ifndef OTA_RB_TIMEOUT_MS
+#define OTA_RB_TIMEOUT_MS 60000UL   /* 新固件多久没连上 WiFi 就自动回滚 */
+#endif
 
 static WebServer svc_server(OTA_SVC_PORT);
 static bool svc_routes = false;
@@ -51,9 +54,13 @@ static bool svc_sha_active = false;
 static mbedtls_sha256_context svc_sha;
 static bool svc_rb_pending = false;               /* 回滚:当前固件待验证 */
 static char svc_rb_old[20] = {0};                 /* 回滚目标(旧槽 label) */
+static uint8_t svc_rb_old_sub = 0xFF;             /* 回滚目标 subtype(优先用它) */
+static uint8_t svc_rb_boots = 0;                  /* 带"待验证"标记的启动次数 */
 static uint32_t svc_rb_deadline = 0;
 static volatile bool svc_force_pending = false;
 static TaskHandle_t svc_task_handle = NULL;
+
+static bool rb_rollback(void);   /* 前置声明:rb_load 里可能提前调用 */
 
 static const char OTA_PAGE_HEAD[] =
     "<!doctype html><meta name=viewport content='width=device-width'>"
@@ -66,10 +73,11 @@ static const char OTA_PAGE_TAIL[] =
     "<button>Upload &amp; Reboot</button></form>";
 
 /* ---------------- 回滚保护 ----------------
- * 升级成功后在新固件里写一个"NVS 待验证"标记:
+ * 升级成功后在新固件里写一个"NVS 待验证"标记(记录旧槽的 subtype + label):
  *   · 60 秒内连上 WiFi → 认为新固件正常,清标记
- *   · 超时仍连不上        → 把 boot 分区切回旧槽并重启(自动回滚)
- * 这样"能启动但连不上网"的坏固件不会把设备困死。
+ *   · 超时仍连不上      → 把 boot 分区切回旧槽并重启(自动回滚)
+ *   · 连续启动 3 次仍未成功(说明新固件在崩溃重启) → 立即回滚
+ * 这样"能启动但连不上网"和"启动即崩溃"两种坏固件都能退回去。
  */
 static void rb_load(void)
 {
@@ -80,28 +88,60 @@ static void rb_load(void)
     }
     svc_rb_pending = p.getBool("pend", false);
     String lbl = p.getString("old", "");
+    svc_rb_old_sub = (uint8_t)p.getUChar("sub", 0xFF);
     strncpy(svc_rb_old, lbl.c_str(), sizeof(svc_rb_old) - 1);
+    svc_rb_boots = (uint8_t)p.getUChar("boots", 0);
     p.end();
-    if (svc_rb_pending)
+
+    if (!svc_rb_pending)
     {
-        svc_rb_deadline = millis() + 60000UL;
-        log_i("OTA: rollback guard armed (old=%s)", svc_rb_old);
+        return;
     }
+
+    /* 每次带标记启动都计数:反复重启说明新固件在崩溃,直接回滚 */
+    svc_rb_boots = (uint8_t)(svc_rb_boots + 1);
+    Preferences w;
+    if (w.begin("ota", false))
+    {
+        w.putUChar("boots", svc_rb_boots);
+        w.end();
+    }
+
+    if (svc_rb_boots >= 3)
+    {
+        log_i("OTA: booted %u times with pending flag -> rollback now",
+              (unsigned)svc_rb_boots);
+        rb_rollback();
+        return;
+    }
+
+    svc_rb_deadline = millis() + OTA_RB_TIMEOUT_MS;
+    log_i("OTA: rollback guard armed (old=%s sub=%02x boots=%u)",
+          svc_rb_old, (unsigned)svc_rb_old_sub, (unsigned)svc_rb_boots);
 }
 
-static void rb_save(const char *old_label)
+static void rb_save(const esp_partition_t *running)
 {
+    if (running == NULL)
+    {
+        return;
+    }
     Preferences p;
     if (!p.begin("ota", false))
     {
         return;
     }
     p.putBool("pend", true);
-    p.putString("old", old_label);
+    p.putString("old", running->label);
+    p.putUChar("sub", (uint8_t)running->subtype);
+    p.putUChar("boots", 0);
     p.end();
-    strncpy(svc_rb_old, old_label, sizeof(svc_rb_old) - 1);
+
+    strncpy(svc_rb_old, running->label, sizeof(svc_rb_old) - 1);
+    svc_rb_old_sub = (uint8_t)running->subtype;
+    svc_rb_boots = 0;
     svc_rb_pending = true;
-    log_i("OTA: rollback guard saved (old=%s)", old_label);
+    log_i("OTA: rollback guard saved (old=%s)", running->label);
 }
 
 static void rb_clear(void)
@@ -113,23 +153,59 @@ static void rb_clear(void)
     }
     p.remove("pend");
     p.remove("old");
+    p.remove("sub");
+    p.remove("boots");
     p.end();
     svc_rb_pending = false;
+    svc_rb_boots = 0;
     log_i("OTA: rollback guard cleared (firmware verified)");
 }
 
 static bool rb_rollback(void)
 {
-    const esp_partition_t *old = esp_partition_find_first(
-        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_ANY, svc_rb_old);
-    if (old == NULL)
+    const esp_partition_t *target = NULL;
+
+    /* 1) 优先按 subtype 找(最可靠,不依赖 label 字符串) */
+    if (svc_rb_old_sub != 0xFF)
     {
-        log_i("OTA: rollback target '%s' not found", svc_rb_old);
+        target = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                          (esp_partition_subtype_t)svc_rb_old_sub,
+                                          NULL);
+    }
+    /* 2) 退而按 label 找 */
+    if (target == NULL && svc_rb_old[0] != '\0')
+    {
+        target = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
+                                          ESP_PARTITION_SUBTYPE_ANY,
+                                          svc_rb_old);
+    }
+    /* 3) 都不行就选"不是当前运行分区"的那个 app 分区 */
+    if (target == NULL)
+    {
+        const esp_partition_t *run = esp_ota_get_running_partition();
+        for (int i = 0; i < 2; ++i)
+        {
+            const esp_partition_t *p = esp_partition_find_first(
+                ESP_PARTITION_TYPE_APP,
+                (esp_partition_subtype_t)(ESP_PARTITION_SUBTYPE_APP_OTA_MIN + i),
+                NULL);
+            if (p != NULL && p != run)
+            {
+                target = p;
+                break;
+            }
+        }
+    }
+
+    if (target == NULL)
+    {
+        log_i("OTA: rollback target not found, giving up");
         rb_clear();
         return false;
     }
-    log_i("OTA: ROLLBACK -> %s", svc_rb_old);
-    esp_err_t err = esp_ota_set_boot_partition(old);
+
+    log_i("OTA: ROLLBACK -> %s", target->label);
+    esp_err_t err = esp_ota_set_boot_partition(target);
     rb_clear();
     if (err != ESP_OK)
     {
@@ -350,7 +426,7 @@ static void svc_upload(void)
             /* 有 WiFi 配置才启用回滚守护:新固件 60s 内连不上就退回旧槽 */
             if (old_label[0] != '\0' && svc_ssid[0] != '\0')
             {
-                rb_save(old_label);
+                rb_save(running);
             }
         }
         if (!svc_failed && Update.end(true))
@@ -537,6 +613,13 @@ void ota_service_init(AppController *ctrl)
     }
     strncpy(svc_ssid, cfg->ssid_0.c_str(), sizeof(svc_ssid) - 1);
     strncpy(svc_pass, cfg->password_0.c_str(), sizeof(svc_pass) - 1);
+#ifdef OTA_TEST_BAD_SSID
+    /* 回滚测试专用:强制连一个不存在的 AP,让新固件"能启动但连不上网"。
+     * 只在本地构建宏开启,默认不编译。 */
+    strncpy(svc_ssid, OTA_TEST_BAD_SSID, sizeof(svc_ssid) - 1);
+    strncpy(svc_pass, "x", sizeof(svc_pass) - 1);
+    log_i("OTA: TEST MODE, bad ssid forced");
+#endif
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(svc_ssid, svc_pass);
@@ -559,6 +642,24 @@ void ota_service_init(AppController *ctrl)
 void ota_service_loop(void)
 {
     uint32_t now = millis();
+
+#ifdef OTA_TEST_FORCE_ROLLBACK
+    /* 回滚机制专用测试:不管 WiFi 状态,启动 12 秒后强制判定"不健康"并回滚。
+     * 只在本地构建宏开启,默认不编译。 */
+    {
+        static uint32_t t_start = 0;
+        if (t_start == 0)
+        {
+            t_start = now;
+        }
+        if ((now - t_start) > 12000UL)
+        {
+            log_i("OTA: TEST force rollback now");
+            svc_rb_pending = true;
+            rb_rollback();
+        }
+    }
+#endif
 
     /* ---- 回滚守护:新固件 60s 内连上 WiFi 才算健康 ---- */
     if (svc_rb_pending)
