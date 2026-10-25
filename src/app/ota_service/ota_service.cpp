@@ -15,6 +15,8 @@
 #include <ArduinoOTA.h>
 #include <Update.h>
 #include <WebServer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <WiFi.h>
 #include <string.h>
 
@@ -25,16 +27,23 @@ static WebServer svc_server(OTA_SVC_PORT);
 static bool svc_routes = false;
 static bool svc_progress = false;
 static bool svc_started = false;
-static bool svc_uploading = false;
-static bool svc_failed = false;
-static bool svc_done = false;
+static volatile bool svc_uploading = false;
+static volatile bool svc_failed = false;
+static volatile bool svc_done = false;
 static bool svc_reboot = false;
-static int svc_percent = 0;
+static volatile int svc_percent = 0;
 static uint32_t svc_reboot_at = 0;
 static uint32_t svc_last_retry = 0;
 static char svc_ssid[40] = {0};
 static char svc_pass[64] = {0};
 static char svc_ip[20] = {0};
+static AppController *svc_ctrl = NULL;
+static volatile uint32_t svc_written = 0;
+static volatile uint32_t svc_total = 0;
+static bool svc_ui_visible = false;
+static volatile bool svc_force_opened = false;
+static volatile bool svc_force_pending = false;
+static TaskHandle_t svc_task_handle = NULL;
 
 static const char OTA_PAGE_HEAD[] =
     "<!doctype html><meta name=viewport content='width=device-width'>"
@@ -107,6 +116,35 @@ const char *ota_service_ip(void)
 }
 
 int ota_service_percent(void) { return svc_percent; }
+uint32_t ota_service_written(void) { return svc_written; }
+uint32_t ota_service_total(void) { return svc_total; }
+void ota_service_ui_visible(bool visible) { svc_ui_visible = visible; }
+
+/* 上传开始时只打标记:真正切 APP 由主循环做(不能在 HTTP 任务里碰 LVGL) */
+static void svc_request_ui(void)
+{
+    if (svc_ctrl == NULL || svc_ui_visible || svc_force_opened)
+    {
+        return;
+    }
+    svc_force_pending = true;
+}
+
+/* 主循环调用:切到 OTA APP 并把界面显示出来 */
+static void svc_apply_ui(void)
+{
+    if (!svc_force_pending || svc_ctrl == NULL || svc_ui_visible)
+    {
+        return;
+    }
+    svc_force_pending = false;
+    String saved = svc_ctrl->sys_cfg.auto_start_app;
+    svc_ctrl->sys_cfg.auto_start_app = "OTA";
+    svc_ctrl->app_auto_start();
+    svc_ctrl->sys_cfg.auto_start_app = saved;
+    svc_force_opened = true;
+    log_i("OTA: switched to OTA app for progress display");
+}
 bool ota_service_uploading(void) { return svc_uploading; }
 bool ota_service_failed(void) { return svc_failed; }
 bool ota_service_done(void) { return svc_done; }
@@ -136,8 +174,20 @@ static void svc_upload(void)
             log_i("OTA: rejected unauthorized upload");
             break;
         }
-        log_i("OTA: start %s", up.filename.c_str());
-        if (!Update.begin(UPDATE_SIZE_UNKNOWN))
+        svc_written = 0;
+        svc_total = 0;
+        {
+            String sz = svc_server.header("X-Firmware-Size");
+            long v = sz.toInt();
+            if (v > 0)
+            {
+                svc_total = (uint32_t)v;
+            }
+        }
+        svc_request_ui();
+        log_i("OTA: start %s (%u bytes)", up.filename.c_str(),
+              (unsigned)svc_total);
+        if (!Update.begin(svc_total ? svc_total : UPDATE_SIZE_UNKNOWN))
         {
             Update.printError(Serial);
             svc_failed = true;
@@ -149,6 +199,15 @@ static void svc_upload(void)
             Update.printError(Serial);
             svc_failed = true;
         }
+        if (!svc_failed)
+        {
+            svc_written += up.currentSize;
+            if (svc_total > 0)
+            {
+                uint32_t p = svc_written * 100UL / svc_total;
+                svc_percent = (int)(p > 99 ? 99 : p);   /* 100 留到 END */
+            }
+        }
         break;
     case UPLOAD_FILE_END:
         if (!svc_failed && Update.end(true))
@@ -156,8 +215,10 @@ static void svc_upload(void)
             svc_uploading = false;
             svc_percent = 100;
             svc_done = true;
+            svc_written = svc_total;
             svc_reboot = true;
             svc_reboot_at = millis() + 900UL;
+            svc_force_opened = false;
             log_i("OTA: written %u bytes, rebooting", (unsigned)up.totalSize);
         }
         else
@@ -171,6 +232,7 @@ static void svc_upload(void)
     case UPLOAD_FILE_ABORTED:
         svc_uploading = false;
         svc_failed = true;
+        svc_force_opened = false;
         Update.end();
         break;
     default:
@@ -255,6 +317,19 @@ static void svc_register(void)
     svc_routes = true;
 }
 
+/* HTTP 服务跑在独立任务里:WebServer.handleClient() 上传时是阻塞的,
+ * 放在主循环会让 LVGL 停摆、进度条无法刷新。 */
+static void svc_http_task(void *arg)
+{
+    for (;;)
+    {
+        if (svc_started)
+        {
+            svc_server.handleClient();
+        }
+        vTaskDelay(pdMS_TO_TICKS(4));
+    }
+}
 static void svc_start(void)
 {
     if (svc_started)
@@ -268,15 +343,10 @@ static void svc_start(void)
     svc_register();
 #ifdef OTA_TOKEN
     /* WebServer 只有 collect 过的头才可通过 header() 读取 */
-    static const char *kAuthHeaders[] = {"X-OTA-Token"};
-    svc_server.collectHeaders(kAuthHeaders, 1);
+    static const char *kAuthHeaders[] = {"X-OTA-Token", "X-Firmware-Size"};
+    svc_server.collectHeaders(kAuthHeaders, 2);
 #endif
     svc_server.begin();
-    if (!svc_progress)
-    {
-        Update.onProgress(svc_progress_cb);
-        svc_progress = true;
-    }
     ArduinoOTA.setHostname("holocubic");
 #ifdef OTA_TOKEN
     if (strlen(OTA_TOKEN) > 0)
@@ -286,16 +356,23 @@ static void svc_start(void)
 #endif
     ArduinoOTA.begin();
     svc_started = true;
+    if (svc_task_handle == NULL)
+    {
+        xTaskCreatePinnedToCore(svc_http_task, "ota_http", 8192, NULL, 2,
+                                &svc_task_handle, 0);
+    }
     log_i("OTA service up: http://%s:%d", ota_service_ip(), OTA_SVC_PORT);
 }
 
-void ota_service_init(SysUtilConfig *cfg)
+void ota_service_init(AppController *ctrl)
 {
     svc_last_retry = millis();
-    if (cfg == NULL)
+    if (ctrl == NULL)
     {
         return;
     }
+    svc_ctrl = ctrl;
+    SysUtilConfig *cfg = &ctrl->sys_cfg;
 
 #ifdef OTA_PROVISION_SSID
     if (cfg->ssid_0.length() == 0)
@@ -357,7 +434,7 @@ void ota_service_loop(void)
 
     if (svc_started)
     {
-        svc_server.handleClient();
+        svc_apply_ui();        /* 上传开始后把界面切到 OTA APP */
         ArduinoOTA.handle();
     }
 

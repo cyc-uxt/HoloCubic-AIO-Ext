@@ -13,8 +13,8 @@ void ota_gui_load(void);
 void ota_gui_del(void);
 
 /* state: 状态文字;percent: 0-100,-1 表示未知 */
-void ota_gui_update(const char *state, int percent, const char *addr,
-                    bool wifi_ok);
+void ota_gui_update(const char *state, int percent, uint32_t written,
+                    uint32_t total, const char *addr, bool wifi_ok);
 
 #ifdef __cplusplus
 }

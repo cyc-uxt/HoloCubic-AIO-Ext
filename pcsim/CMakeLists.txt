@@ -20,6 +20,7 @@ get_filename_component(ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(LVGL_DIR "${ROOT_DIR}/lib/lvgl-v8.3")
 set(APP_DIR  ${ROOT_DIR}/src/app/deepseek)
 set(SYSINFO_DIR ${ROOT_DIR}/src/app/sysinfo)
+set(OTA_DIR ${ROOT_DIR}/src/app/ota_app)
 
 # MSYS2 mingw64 toolchain/sysroot. Override with -DMINGW_ROOT=... if needed.
 set(MINGW_ROOT "E:/MSYS2/mingw64" CACHE PATH "MSYS2 mingw64 root")
@@ -50,6 +51,7 @@ add_executable(pcsim
   "${APP_DIR}/font_zh24.c"
   "${APP_DIR}/font_zh40.c"
   "${SYSINFO_DIR}/sysinfo_gui.c"
+  "${OTA_DIR}/ota_app_gui.c"
   ${LVGL_SOURCES}
 )
 
@@ -59,6 +61,7 @@ target_include_directories(pcsim PRIVATE
   "${LVGL_DIR}"
   "${APP_DIR}"
   "${SYSINFO_DIR}"
+  "${OTA_DIR}"
   "${SDL2_INCLUDE_DIR}"
 )
 

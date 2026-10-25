@@ -32,6 +32,7 @@
 
 #include "deepseek_gui.h"
 #include "sysinfo_gui.h"
+#include "ota_app_gui.h"
 #include "deepseek_state.h"
 #include "ds_state_stub.h"
 #include "png_write.h"
@@ -229,6 +230,33 @@ static void lvgl_settle(void)
     lv_refr_now(g_lv_disp);
 }
 
+/* OTA 页面预览:鲸鱼娘随进度变胖(数值随便给,只为看效果) */
+static int capture_ota(const char *out_dir)
+{
+    char path[1024];
+    ota_gui_init();
+    ota_gui_load();
+    ota_gui_update("FEEDING", 62, 1468000, 2360000, "192.168.1.50", true);
+    lv_obj_invalidate(lv_scr_act());
+    lvgl_settle();
+    snprintf(path, sizeof(path), "%s/ota.png", out_dir);
+    int rc = png_write_argb8888(path, g_fb, SIM_W, SIM_H);
+    if (rc == 0)
+    {
+        printf("[pcsim] ota -> %s (%dx%d)\n", path, SIM_W, SIM_H);
+    }
+
+    ota_gui_update("DONE", 100, 2360000, 2360000, "192.168.1.50", true);
+    lv_obj_invalidate(lv_scr_act());
+    lvgl_settle();
+    snprintf(path, sizeof(path), "%s/ota_done.png", out_dir);
+    if (png_write_argb8888(path, g_fb, SIM_W, SIM_H) == 0)
+    {
+        printf("[pcsim] ota_done -> %s (%dx%d)\n", path, SIM_W, SIM_H);
+    }
+    ota_gui_del();
+    return rc;
+}
 /* 用代表性数值渲染 sysinfo 页面(数据来自真机 API,模拟器里用典型值) */
 static int capture_sysinfo(const char *out_dir)
 {
@@ -503,6 +531,7 @@ int main(int argc, char **argv)
     }
 
     if (capture_sysinfo(out_dir) != 0) { ++failures; }
+    if (capture_ota(out_dir) != 0) { ++failures; }
 
     printf("[pcsim] done: %d PNGs written to '%s'\n", SIM_PAGES, out_dir);
     return 0;

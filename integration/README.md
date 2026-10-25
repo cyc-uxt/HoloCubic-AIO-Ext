@@ -131,7 +131,7 @@ src/app/ota_service/  系统级 OTA 服务（开 OTA 才需要）
 #include "app/ota_service/ota_service.h"   // 仅路径 B
 
 // setup()：读完配置之后
-ota_service_init(&app_controller->sys_cfg);   // 仅路径 B
+ota_service_init(app_controller);            // 仅路径 B(传 controller,不是 sys_cfg)
 
 // 注册 APP（和其它 app_install 放一起）
 app_controller->app_install(&deepseek_app);
