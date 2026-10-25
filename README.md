@@ -11,6 +11,9 @@
 > **路径 A** 只装 APP，不用改分区表（最简单）；
 > **路径 B** 要开 WiFi OTA，则必须先换成双槽分区表（每槽 3.13MB）、做一次 USB 刷机，
 > 并且固件要瘦身到 3.1MB 以内（原版全量约 3.6MB 放不下）。
+>
+> 📦 **最新版本**：见 [Releases](../../releases/latest)，提供 97 KB 的
+> `holocubic-minimal-ext.zip`（只有 DeepSeek + SysInfo 两个目录，解压拖进 `src/app/` 即可用）。
 
 ---
 
