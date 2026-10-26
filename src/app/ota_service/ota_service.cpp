@@ -28,6 +28,9 @@
 #ifndef OTA_RB_TIMEOUT_MS
 #define OTA_RB_TIMEOUT_MS 60000UL   /* 新固件多久没连上 WiFi 就自动回滚 */
 #endif
+#ifndef OTA_WIFI_ALWAYS_ON
+#define OTA_WIFI_ALWAYS_ON 1        /* 1 = 强制 WiFi 常连(切到性能模式) */
+#endif
 
 static WebServer svc_server(OTA_SVC_PORT);
 static bool svc_routes = false;
@@ -481,14 +484,18 @@ static void svc_ver(void)
     {
         return;
     }
-    char buf[160];
+    char buf[192];
 #ifndef OTA_BUILD_TAG
 #define OTA_BUILD_TAG "dev"
 #endif
     snprintf(buf, sizeof(buf),
-             "build=%s %s\ntag=%s\nuptime_s=%lu\nslot=ota\n",
+             "build=%s %s\ntag=%s\nuptime_s=%lu\nslot=ota\n"
+             "cpu=%uMHz pm=%u wifi=%d\n",
              __DATE__, __TIME__, OTA_BUILD_TAG,
-             (unsigned long)(millis() / 1000UL));
+             (unsigned long)(millis() / 1000UL),
+             (unsigned)getCpuFrequencyMhz(),
+             (unsigned)(svc_ctrl != NULL ? svc_ctrl->sys_cfg.power_mode : 0xFF),
+             (int)WiFi.status());
     svc_server.send(200, "text/plain", buf);
 }
 
@@ -596,6 +603,19 @@ void ota_service_init(AppController *ctrl)
 
     /* 上一次升级留下"待验证"标记? 需要判断新固件是否健康 */
     rb_load();
+
+#if OTA_WIFI_ALWAYS_ON
+    /* WiFi 常连策略:
+     * 框架在 power_mode==0(省电)时会 80MHz + 闲置主动断网,
+     * 那样"OTA 随时可用"和"回滚健康判据"都不成立。
+     * 这里强制切到 power_mode=1(性能模式,240MHz + WiFi 常开)并落盘。 */
+    if (cfg->power_mode != 1)
+    {
+        log_i("OTA: force power_mode 0->1 (WiFi always on)");
+        cfg->power_mode = 1;
+        ctrl->write_config(cfg);
+    }
+#endif
 
 #ifdef OTA_PROVISION_SSID
     if (cfg->ssid_0.length() == 0)
