@@ -402,23 +402,150 @@ def post_json(url: str, payload: dict, timeout: float = 5.0) -> tuple[int, str]:
         return resp.status, resp.read().decode("utf-8", "replace")
 
 
+# ---------------------------------------------------------------------------
+# 设备自动发现
+#
+# 背景:设备走 DHCP,重启后 IP 可能从 .4 变成 .5,桥对着旧地址推就会"没有数据"。
+# 做法:OTA 常驻服务监听 :8083(开机即起),用它当"身份探针":
+#   1) 先看缓存文件里记的 IP 还通不通
+#   2) 不通就并行扫本机所在 /24,找出 :8083 有响应、且 /ver 里带 slot=ota 的主机
+#   3) 把结果写进缓存文件,下次优先用
+# 命令行显式给 --device 时完全按给定地址走,不做发现(保持原有行为)。
+# ---------------------------------------------------------------------------
+
+CACHE_FILE = Path.home() / ".dsh" / "storages" / "cost-meter" / "holocubic_device.txt"
+OTA_PORT = 8083
+PROBE_TIMEOUT = 0.6
+
+
+def local_ipv4() -> str | None:
+    """取本机在局域网里的 IPv4(不真的发包)。"""
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
+def probe_holocubic(ip: str, timeout: float = PROBE_TIMEOUT) -> bool:
+    """:8083 能连上且 /ver 声称是 HoloCubic OTA 服务 → 认作目标设备。"""
+    import socket
+
+    try:
+        with socket.create_connection((ip, OTA_PORT), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            sock.sendall(
+                b"GET /ver HTTP/1.0\r\nHost: x\r\nX-OTA-Token: %s\r\n\r\n"
+                % os.environ.get("OPENCODE_OTA_TOKEN", "hc-ota-9f3c2a").encode()
+            )
+            data = sock.recv(512).decode("utf-8", "replace")
+            return "slot=ota" in data
+    except OSError:
+        return False
+
+
+def load_cached_device() -> str | None:
+    try:
+        text = CACHE_FILE.read_text(encoding="utf-8").strip()
+        return text or None
+    except OSError:
+        return None
+
+
+def save_cached_device(ip: str) -> None:
+    try:
+        CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CACHE_FILE.write_text(ip, encoding="utf-8")
+    except OSError:
+        pass
+
+
+def discover_device(verbose: bool = True) -> str | None:
+    """返回发现的设备 IP;找不到返回 None。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    cached = load_cached_device()
+    if cached and probe_holocubic(cached):
+        if verbose:
+            print(f"[discover] 缓存命中: {cached}", flush=True)
+        return cached
+
+    base = local_ipv4()
+    if not base:
+        if verbose:
+            print("[discover] 拿不到本机 IP,无法扫描", file=sys.stderr, flush=True)
+        return None
+    prefix = base.rsplit(".", 1)[0]
+    hosts = [f"{prefix}.{i}" for i in range(1, 255)]
+    if verbose:
+        print(f"[discover] 扫描 {prefix}.0/24 (:{OTA_PORT}) ...", flush=True)
+
+    found: list[str] = []
+    with ThreadPoolExecutor(max_workers=64) as pool:
+        for ip, ok in zip(hosts, pool.map(probe_holocubic, hosts)):
+            if ok:
+                found.append(ip)
+                break
+
+    if not found:
+        if verbose:
+            print("[discover] 没找到设备(检查设备是否上电/连同一个 WiFi)", file=sys.stderr, flush=True)
+        return None
+    ip = found[0]
+    save_cached_device(ip)
+    if verbose:
+        print(f"[discover] 找到设备: {ip}", flush=True)
+    return ip
+
+
 def main() -> None:
+    # Windows 终端默认 GBK,中文提示会变乱码;能改就改成 UTF-8
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        pass
+
     parser = argparse.ArgumentParser(description="DSH cost-meter -> HoloCubic")
     parser.add_argument("--ledger", default=str(DEFAULT_LEDGER))
-    parser.add_argument("--device", default="", help="e.g. http://192.168.1.50:8082")
+    parser.add_argument("--device", default="",
+                        help="固定地址, 如 http://192.168.1.50:8082; "
+                             "留空则自动发现(推荐)")
     parser.add_argument("--interval", type=float, default=10.0)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--rediscover-after", type=int, default=3,
+                        help="连续失败多少次后重新扫描设备(默认 3)")
     args = parser.parse_args()
 
     ledger_path = Path(os.path.expanduser(args.ledger))
-    endpoint = args.device.rstrip("/") + "/api/deepseek" if args.device else ""
+    fixed_endpoint = args.device.rstrip("/") + "/api/deepseek" if args.device else ""
+    endpoint = fixed_endpoint
+    fails = 0
+
+    def ensure_endpoint() -> str:
+        """需要时做一次发现,返回当前 endpoint。"""
+        nonlocal endpoint
+        if endpoint:
+            return endpoint
+        ip = discover_device()
+        if ip:
+            endpoint = f"http://{ip}:8082/api/deepseek"
+            print(f"[bridge] 使用设备 {ip}:8082", flush=True)
+        return endpoint
 
     while True:
         try:
             ledger = read_ledger(ledger_path)
             payload = build_snapshot(ledger, ledger_path)
-            if endpoint:
-                status, text = post_json(endpoint, payload)
+            ep = ensure_endpoint()
+            if ep:
+                status, text = post_json(ep, payload)
+                fails = 0
                 print(f"{time.strftime('%H:%M:%S')} {status} {text} "
                       f"bal={payload['bal_cents']/100:.2f} "
                       f"today={payload['today']['cost_micros']/1e6:.2f} "
@@ -427,6 +554,12 @@ def main() -> None:
                 print(json.dumps(payload, ensure_ascii=False), flush=True)
         except Exception as exc:  # noqa: BLE001 - keep the bridge alive
             print(f"{time.strftime('%H:%M:%S')} error: {exc}", file=sys.stderr, flush=True)
+            fails += 1
+            # 固定 --device 时不做发现;自动模式下连续失败就重新扫一遍
+            if not fixed_endpoint and fails >= max(1, args.rediscover_after):
+                fails = 0
+                endpoint = ""
+                print("[bridge] 连接失败,重新扫描设备…", file=sys.stderr, flush=True)
 
         if args.once:
             return
